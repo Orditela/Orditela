@@ -1,0 +1,14 @@
+[package]
+name = "orditela-shell"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+orditela-core = { path = "../orditela-core" }
+orditela-sandbox = { path = "../orditela-sandbox" }
+
+[dev-dependencies]
+tempfile = "3.27"

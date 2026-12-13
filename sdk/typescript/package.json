@@ -1,0 +1,14 @@
+{
+  "name": "orditela",
+  "version": "0.1.0",
+  "description": "TypeScript SDK for the Orditela runtime over the orditela-bridge stdio protocol.",
+  "type": "module",
+  "private": true,
+  "exports": {
+    ".": "./orditela.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "5.9"
+  }
+}

@@ -1,0 +1,13 @@
+[package]
+name = "orditela-driver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+orditela-core = { path = "../orditela-core" }
+
+[dev-dependencies]
+tempfile = "3.27"

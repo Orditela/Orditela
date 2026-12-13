@@ -1,0 +1,32 @@
+[workspace]
+members = [
+    "crates/orditela-evolution",
+    "crates/orditela-broker",
+    "crates/orditela-core",
+    "crates/orditela-driver",
+    "crates/orditela-headless",
+    "crates/orditela-local",
+    "crates/orditela-sandbox",
+    "crates/orditela-sdk",
+    "crates/orditela-shell",
+    "crates/orditela-shim",
+]
+default-members = [
+    "crates/orditela-evolution",
+    "crates/orditela-broker",
+    "crates/orditela-core",
+    "crates/orditela-driver",
+    "crates/orditela-headless",
+    "crates/orditela-local",
+    "crates/orditela-sandbox",
+    "crates/orditela-sdk",
+    "crates/orditela-shell",
+    "crates/orditela-shim",
+]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+version = "0.1.0"

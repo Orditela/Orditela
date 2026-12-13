@@ -1,0 +1,19 @@
+[package]
+name = "orditela-shim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+orditela-core = { path = "../orditela-core" }
+orditela-sandbox = { path = "../orditela-sandbox" }
+orditela-shell = { path = "../orditela-shell" }
+
+[dev-dependencies]
+tempfile = "3.27"
+
+[[bin]]
+name = "orditela-shim"
+path = "src/main.rs"

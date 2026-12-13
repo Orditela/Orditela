@@ -1,0 +1,10 @@
+name: orditela
+description: >-
+  Dart SDK for the Orditela runtime. A derivative application declares a
+  CapManifest, mounts named custom effect handlers, and performs effects
+  through the orditela-bridge stdio protocol.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.0.0

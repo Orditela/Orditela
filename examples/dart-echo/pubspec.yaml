@@ -1,0 +1,14 @@
+name: dart_echo
+description: >-
+  A derivative Orditela application in Dart: declares only a
+  CapManifest, mounts a custom EffectHandler through the Dart SDK and
+  completes an end-to-end perform.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.0.0
+
+dependencies:
+  orditela:
+    path: ../../sdk/dart

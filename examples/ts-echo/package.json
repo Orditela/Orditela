@@ -1,0 +1,13 @@
+{
+  "name": "ts-echo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "orditela": "file:../../sdk/typescript"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "5.9"
+  }
+}
