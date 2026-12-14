@@ -233,13 +233,12 @@ fn policy_at(store: &dyn Store, cat: &Catalog, scope: &Scope, version: u64) -> R
 fn metrics(m: evo::Metrics) -> Value {
     json!({"completed":m.completed,"invalid_attempts":m.invalid_attempts,"total":m.total})
 }
-fn live(cat: &Catalog, rules: &BTreeMap<String, String>) -> Result<()> {
-    ensure(
-        rules.iter().all(|(condition, c)| {
-            cat.config.learn.contains(condition) && cat.grants.contains_key(c)
-        }),
-        "not_permitted",
-    )
+fn grant(cat: &Catalog) -> evo::Grant {
+    evo::Grant {
+        scope: cat.config.domain.clone(),
+        conditions: cat.config.learn.clone(),
+        channels: cat.grants.keys().cloned().collect(),
+    }
 }
 
 pub(super) fn evolve(
@@ -385,12 +384,11 @@ pub(super) fn evolve(
     };
     let report = report_for(domain, &head.policy, &proposer, &e)?;
     e.rules.clone_from(&report.proposal().policy().rules);
-    live(&cat, &e.rules)?;
-    let grant = evo::Grant {
-        scope: domain.clone(),
-        conditions: cat.config.learn.clone(),
-        channels: cat.grants.keys().cloned().collect(),
-    };
+    let grant = grant(&cat);
+    ensure(
+        grant.check_policy(report.proposal().policy()).is_ok(),
+        "not_permitted",
+    )?;
     if report.passed() {
         let next = evo::approve(&head, &report, &grant).map_err(Error::other)?;
         rank.version = e.round;
@@ -447,24 +445,33 @@ pub(super) fn rollback(
     };
     let scope = Scope::current(&cat, kind.clone())?;
     let prior = policy_at(store, &cat, &scope, policy)?;
-    live(&cat, &prior.rules)?;
+    let grant = grant(&cat);
     let rank = cat
         .selection
         .by_kind
         .get_mut(&kind)
         .ok_or_else(|| Error::other("no_active_policy"))?;
-    ensure(rank.version != policy, "conflict")?;
+    let head = evo::Head {
+        policy: rank.policy(&cat.config.domain),
+        generation: expected,
+    };
+    let next = head.rollback(prior, &grant).map_err(|error| {
+        Error::other(match error {
+            evo::Error::Stale => "conflict",
+            evo::Error::Overflow => "overflow",
+            _ => "not_permitted",
+        })
+    })?;
     rank.version = policy;
-    rank.parent = prior
+    rank.parent = next
+        .policy
         .parent
         .map(|n| n.parse())
         .transpose()
         .map_err(Error::other)?;
-    rank.rules = prior.rules;
+    rank.rules = next.policy.rules;
     cat.selection.active_kind = Some(kind);
-    cat.selection.generation = expected
-        .checked_add(1)
-        .ok_or_else(|| Error::other("overflow"))?;
+    cat.selection.generation = next.generation;
     save(store, "catalog", rev, &cat)?;
     Ok(cat.view())
 }

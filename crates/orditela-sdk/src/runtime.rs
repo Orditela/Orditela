@@ -21,6 +21,16 @@ pub trait Store {
     fn compare_exchange(&mut self, key: &str, expected: u64, next: &[u8]) -> Result<bool>;
 }
 
+impl<S: Store + ?Sized> Store for &mut S {
+    fn load(&self, key: &str) -> Result<(u64, Vec<u8>)> {
+        (**self).load(key)
+    }
+
+    fn compare_exchange(&mut self, key: &str, expected: u64, next: &[u8]) -> Result<bool> {
+        (**self).compare_exchange(key, expected, next)
+    }
+}
+
 fn ensure(ok: bool, why: &'static str) -> Result<()> {
     if !ok {
         return Err(Error::other(why));
@@ -220,7 +230,15 @@ impl Task {
         format!("run:{run}")
     }
     fn load(store: &dyn Store, run: i64, domain: &str) -> Result<(u64, Self)> {
-        let (rev, task): (_, Task) = read(store, &Self::key(run))?;
+        Self::find(store, run, domain)?.ok_or_else(|| Error::other("missing"))
+    }
+    fn find(store: &dyn Store, run: i64, domain: &str) -> Result<Option<(u64, Self)>> {
+        let (rev, bytes) = store.load(&Self::key(run))?;
+        if rev == 0 {
+            ensure(bytes.is_empty(), "corrupt")?;
+            return Ok(None);
+        }
+        let task: Task = serde_json::from_slice(&bytes)?;
         ensure(
             task.pin.run == run
                 && task.pin.domain == domain
@@ -228,13 +246,21 @@ impl Task {
                 && (task.state == State::Settled) == task.outcome.is_some(),
             "record_mismatch",
         )?;
-        Ok((rev, task))
+        Ok(Some((rev, task)))
     }
     fn view(&self) -> Result<Value> {
         let mut data = serde_json::to_value(self)?;
         data.as_object_mut().unwrap().remove("payload");
         Ok(data)
     }
+}
+
+/// Inspect an optional original pin without creating a catalog or admitting a run.
+/// Absence is distinct from a failed read or an invalid record.
+pub fn inspect_existing(store: &dyn Store, run: i64, domain: &str) -> Result<Option<Value>> {
+    Task::find(store, run, domain)?
+        .map(|(_, task)| task.view())
+        .transpose()
 }
 
 /// Trusted host session. Native embedders can keep one instance for the

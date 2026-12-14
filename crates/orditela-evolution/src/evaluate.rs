@@ -177,6 +177,48 @@ pub struct Grant {
     pub conditions: BTreeSet<String>,
 }
 
+impl Grant {
+    /// Checks current authority, not evidence of improvement or permission to execute.
+    pub fn check_policy(&self, policy: &Policy) -> Result<(), Error> {
+        if policy.scope != self.scope {
+            return Err(Error::WrongScope);
+        }
+        if policy
+            .rules
+            .iter()
+            .any(|(key, value)| !self.conditions.contains(key) || !self.channels.contains(value))
+            || policy
+                .preferred
+                .as_ref()
+                .is_some_and(|value| !self.channels.contains(value))
+        {
+            return Err(Error::Denied);
+        }
+        Ok(())
+    }
+}
+
+impl Head {
+    fn advance(&self, policy: Policy) -> Result<Self, Error> {
+        Ok(Self {
+            policy,
+            generation: self.generation.checked_add(1).ok_or(Error::Overflow)?,
+        })
+    }
+
+    /// The host must resolve `prior` from its approved history, never from request data.
+    pub fn rollback(&self, prior: Policy, grant: &Grant) -> Result<Self, Error> {
+        if self.policy.scope != prior.scope {
+            return Err(Error::WrongScope);
+        }
+        grant.check_policy(&prior)?;
+        if prior.version == self.policy.version {
+            return Err(Error::Stale);
+        }
+        self.advance(prior)
+    }
+}
+
 /// Pure transition. The host must check current authority and atomically
 /// persist the new head, unique version and evidence against `current`.
 /// Rollback must also advance the generation to invalidate old reports.
@@ -204,8 +246,5 @@ pub fn approve(current: &Head, report: &Report, grant: &Grant) -> Result<Head, E
     {
         return Err(Error::Denied);
     }
-    Ok(Head {
-        policy: proposal.policy().clone(),
-        generation: current.generation.checked_add(1).ok_or(Error::Overflow)?,
-    })
+    current.advance(proposal.policy().clone())
 }

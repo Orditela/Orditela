@@ -1,6 +1,10 @@
 #![forbid(unsafe_code)]
 
 mod demo;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod integrity_cli;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod work_cli;
 
 use std::env;
 use std::error::Error as StdError;
@@ -14,7 +18,19 @@ use orditela_local::{ArtifactStore, Effect, LocalHost, Outcome, Receipt, Role, S
 type CliResult<T> = Result<T, Box<dyn StdError>>;
 const STORE: &str = "artifacts.sqlite3";
 const HELP: &str = "\
-orditela: local, trusted-operator prototype (no network or model required)
+orditela: local, trusted-operator host
+
+  orditela integrity list                         list registered local capabilities
+  orditela integrity hash FILE                    SHA-256 of one file
+  orditela integrity manifest ROOT                print the source manifest
+  orditela integrity check ROOT                   check resource availability with AOR
+  orditela integrity write NEW_STATE ROOT [BASE]  publish SHA256SUMS; BASE is its prior SHA-256
+  orditela integrity verify ROOT                  check SHA256SUMS against the entire tree
+  orditela integrity lookup STATE                 inspect the original result, no resubmission
+
+  orditela work DIR ACTION         JSON stdin/stdout (macOS/Linux); ack and start use a model
+                                  init/status/assign/plan/context/ack/start/review/commit/lookup
+                                  revise/retarget/reassign/stop/resume/assess/replan/apply/rollback
 
   orditela demo [NEW-DIR]          run the writer/reviewer and lost-reply scenario
   orditela init NEW-DIR            initialize a fresh private state directory
@@ -182,6 +198,10 @@ fn run() -> CliResult<()> {
         .as_slice()
     {
         [] | ["help" | "--help" | "-h"] => print!("{HELP}"),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        ["integrity", args @ ..] => integrity_cli::command(args)?,
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        ["work", dir, action] => work_cli::command(Path::new(dir), action)?,
         ["__demo_fixture", role @ ("writer" | "reviewer")] => demo::fixture(role)?,
         ["demo"] => {
             let temp = tempfile::tempdir()?;

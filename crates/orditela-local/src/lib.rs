@@ -5,6 +5,8 @@
 #![forbid(unsafe_code)]
 
 mod artifact;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod integrity;
 mod journal;
 mod runtime;
 mod storage;
@@ -141,6 +143,16 @@ impl LocalHost {
     /// owner epoch is incremented on every open. Returns [`Error::Busy`] without
     /// mutation while another host holds the lock.
     pub fn open(dir: &Path) -> Result<Self> {
+        Self::acquire(dir, false)
+    }
+
+    /// Wait on the same OS writer lock without expiring an in-hand outcome.
+    /// Do not call while holding this directory's existing host.
+    pub fn open_wait(dir: &Path) -> Result<Self> {
+        Self::acquire(dir, true)
+    }
+
+    fn acquire(dir: &Path, wait: bool) -> Result<Self> {
         let metadata = std::fs::metadata(dir).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 Error::NotFound
@@ -162,10 +174,20 @@ impl LocalHost {
         let lock = options
             .open(dir.join(journal::LOCK_NAME))
             .map_err(|_| Error::Store)?;
-        lock.try_lock().map_err(|error| match error {
-            std::fs::TryLockError::WouldBlock => Error::Busy,
-            _ => Error::Store,
-        })?;
+        if wait {
+            loop {
+                match lock.lock() {
+                    Ok(()) => break,
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => return Err(Error::Store),
+                }
+            }
+        } else {
+            lock.try_lock().map_err(|error| match error {
+                std::fs::TryLockError::WouldBlock => Error::Busy,
+                _ => Error::Store,
+            })?;
+        }
 
         let (conn, domain, epoch) = journal::open(dir)?;
         Ok(Self {

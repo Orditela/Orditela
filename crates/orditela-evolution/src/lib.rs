@@ -41,6 +41,24 @@ impl Policy {
             .or_else(|| eligible.first())
             .map(String::as_str)
     }
+
+    /// A pinned rule cannot silently fall back when its channel loses eligibility.
+    pub fn select_pinned<'a>(
+        &self,
+        condition: &str,
+        eligible: &'a [String],
+    ) -> Result<&'a str, Error> {
+        let selected = self.select(condition, eligible).ok_or(Error::Denied)?;
+        if self
+            .rules
+            .get(condition)
+            .or(self.preferred.as_ref())
+            .is_some_and(|pin| pin != selected)
+        {
+            return Err(Error::Denied);
+        }
+        Ok(selected)
+    }
 }
 
 /// Settled host observations only. Never turn a pending receipt into a failure.

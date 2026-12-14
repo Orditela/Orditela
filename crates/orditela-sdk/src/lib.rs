@@ -6,7 +6,14 @@
 //! executable non-Rust SDKs (Go, Dart, TypeScript) speak to.
 #![forbid(unsafe_code)]
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod agent;
+pub mod capability;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod coordination;
 pub mod runtime;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod work;
 
 #[cfg(any(unix, windows))]
 use std::path::Path;

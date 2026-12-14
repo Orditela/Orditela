@@ -10,11 +10,14 @@ default-run = "orditela"
 [dependencies]
 orditela-core = { path = "../orditela-core" }
 orditela-sdk = { path = "../orditela-sdk" }
-rusqlite = { version = "0.32.1", features = ["bundled"] }
+rusqlite = { version = "=0.40.2", features = ["bundled"] }
 tempfile = "3.27"
 
-[dev-dependencies]
 serde_json = "1"
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+ring = "=0.17.14"
+tokio = { version = "1", features = ["rt", "net", "time", "macros", "sync"] }
 
 [[bin]]
 name = "orditela"

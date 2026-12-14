@@ -1,10 +1,112 @@
 # Orditela
 
+Start with the [capability index](docs/capabilities.md) and the
+[local framework guide](docs/framework.md). `orditela integrity list` shows
+registered capabilities. The source integrity workflow uses AOR, Acativa
+and the existing Runtime without starting an Agent.
+
 Orditela is an embeddable Agent OS kernel prototype. The first runnable slice
 is a reviewed document: two participants use the same host, but only one can
 publish. The host records what it **knows**, even when a write's reply is lost.
 
-## Try it
+## Work control without a model
+
+On macOS or Linux, `orditela work STATE_DIR ACTION` takes one JSON object
+on stdin (`status` takes none). Use a new private state directory outside
+the workspace and exact, shareable relative file paths. These commands
+make a real assignment, read the authorized file, and revoke the assignment
+before dispatch. They do not start an Agent or modify the original.
+
+```sh
+cargo build --offline --locked -j 1 -p orditela-local --bin orditela
+bin=./target/debug/orditela
+root=$(mktemp -d)
+mkdir "$root/repo"
+printf abc > "$root/repo/note.md"
+work() { "$bin" work "$root/state" "$1"; }
+printf '{"workId":"notes","workspace":"%s/repo","goal":"Review notes","requirements":[],"scope":["note.md"]}' "$root" | work init
+printf '%s' '{"epoch":1,"id":"read","stepId":"read","agent":"codex","model":"default","step":"Read note","scope":["note.md"]}' | work assign
+printf '%s' '{"id":"read","path":"note.md"}' | work context
+printf '%s' '{"epoch":1,"requirements":["Preserve the title"]}' | work revise
+work status
+```
+
+Offline builds require the locked dependencies in the Cargo cache. Expect
+`epoch: 2`, `generation: 1`, and the original action `stopped`. Repeating
+the old `context` request must now fail with `stale_action`.
+
+Choose manual `assign` or a coordinated `plan` with ordered `steps`.
+`plan` and `apply` reject unfinished manual assignments. Finish them or
+use `reassign` with the current `epoch` to revoke outstanding assignments,
+then use the new epoch. `revise`, `reassign`, and `retarget` archive the
+old plan; only `retarget` changes the goal generation. `stop` and `resume`
+preserve the plan for `replan`. Revocation is not proof of cancellation:
+use `lookup` with the original `id` to reconcile missing results. Do not
+repeat an uncertain operation. Missing evidence can leave work blocked.
+
+Revocation does not erase a successful read-only turn. Its receipt stays
+with the original action, but a late acknowledgement or uncommitted proposal
+cannot authorize further work. A dependency orders steps; it does not grant
+access to another step's files. When several steps edit one authorized path,
+the current file must match the last verified publication in an unbroken
+chain of base digests. The work CLI waits for the existing writer lock
+instead of discarding a returned result on contention.
+
+Local `stopped` and external cleanup are independent. Inspect the action's
+`reconciliationPending` field. `admission` means a pending command may
+still appear, but no claim could have been requested. New work can proceed.
+`claim` means a lease may still arrive; `settlement` means a known lease
+needs its terminal receipt. These two states block new dispatch. Use
+`lookup` with that original action ID even if the local action is stopped.
+An empty lookup is not a final negative result. Reconciliation checks the
+original private database and command identity; it never claims or dispatches.
+
+`cleanup` means the adapter has not confirmed session shutdown. A known
+result is still recorded and queryable, but cannot authorize new effects.
+The original process retains the session and can retry closing it when
+`lookup` notifies it. If the owner has gone away without proof, the block
+remains: a missing socket is not proof of cleanup. `stopCause` distinguishes
+operator control from a lost, expired or unconfirmed renewal. A late result
+cannot restore revoked authority or permit publication under an expired lease.
+
+### Reviewing a delayed proposal
+
+`context` reads the current workspace. Once a coordinated action has
+started, this requires a live, matching command and attempt in the original
+private Acativa store. A finished or settled action grants no new read.
+`status` and `lookup` report stored facts instead. A trusted local operator
+can read the original pending proposal without reading the workspace:
+use `lookup` with `id`, current `epoch`, `phase: "start"` and
+`includeProposal: true`. This is limited to the current assignment and
+scope, and does not approve the proposal.
+
+For coordinated work, pass `id`, `epoch`, `path`, `sha256` and
+`authorizePublication: true` to `review`, then explicitly confirm the
+same fields with `commit`. The digest is the proposed content's SHA-256.
+`review` opens the approval checkpoint; it does not write the file.
+`commit` requests a separate file-only permission through AOR and Acativa.
+Natural expiry of an otherwise intact turn lease need not repeat the Agent
+turn. This does not extend that lease. Cancellation, changed terms or base,
+an unconfirmed result, or missing proof cannot be overridden by consent.
+To withdraw just an unissued proposal, use `stop` with `id`, `epoch`,
+`path` and `sha256`. Without an ID, `stop` still stops the entire work.
+
+The read-only check is pinned to Acativa 0.3.0 and requires the original
+private store and lease metadata. It reads committed SQLite state including
+WAL, not an immutable snapshot. An incomplete WAL environment fails closed.
+The final veto runs after file hashing and immediately before rename;
+SQLite and the filesystem do not share an atomic transaction. An unrelated
+writer or revocation racing that last boundary cannot be ruled out.
+
+`ack` and `start` are **not** offline checks. They require explicit
+per-call `allowHostEnvironment: true`, inherit the local environment and
+can incur model charges. Coordinated execution additionally requires AOR,
+Acativa and SQLite tooling. Assessment requires a trusted digest-pinned
+verifier registered at initialization. Only use an exclusive workspace:
+publication checks the base and requires review and explicit commit, but
+it cannot prevent an unrelated process from modifying the workspace.
+
+## Reviewed document example
 
 With Rust 1.89 or later, from the repository root:
 
