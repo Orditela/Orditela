@@ -23,14 +23,6 @@ fn error(reason: &'static str) -> io::Error {
 }
 
 fn binary(name: &str) -> io::Result<PathBuf> {
-    let key = format!("ORDITELA_{}_BIN", name.to_ascii_uppercase());
-    if let Some(p) = std::env::var_os(key) {
-        let p = PathBuf::from(p);
-        if p.is_absolute() && p.is_file() {
-            return Ok(p);
-        }
-        return Err(error("invalid_runtime_path"));
-    }
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .filter(|p| p.is_absolute())
         .map(|p| p.join(name))
@@ -296,7 +288,8 @@ fn check_dispatch(
         Command::new(binary("aor")?)
             .env_clear()
             .current_dir(&home)
-            .env("AGENTOPS_HOME", &home)
+            .arg("--data-dir")
+            .arg(&home)
             .arg("serve"),
     )?;
     let manifest = wanted

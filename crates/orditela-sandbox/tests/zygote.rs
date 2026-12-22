@@ -39,10 +39,14 @@ fn adapter() -> Linux {
 fn enforceable(spec: Isolation, domain: &Domain) -> bool {
     match adapter().enforces(spec, domain) {
         Ok(()) => true,
-        Err(refusal) => {
-            eprintln!("kernel cannot enforce {spec:?}: {refusal}");
+        Err(refusal @ Refusal::Dimension(_)) => {
+            assert_eq!(
+                place(&adapter(), spec, domain, &sh("true")).unwrap_err(),
+                refusal
+            );
             false
         }
+        Err(refusal) => panic!("unexpected confinement failure: {refusal}"),
     }
 }
 

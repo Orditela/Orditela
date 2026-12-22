@@ -38,17 +38,17 @@ before taking any action.
 
 ```ts
 await host.open({ domain: "lab", channels: ["a", "b"], allowed: ["a"], ceiling: 2 });
-const v1 = "387b8e18b080149c473c6e815016b16ece411e2966eb016cb13a941d1161b9b7";
-const v2 = "8046cb663cbac3e79d03fbecd74fda68cd32256b9eee010de2a61f32fdb16946";
-await host.load("examples/ts-plugins/v1.mjs", v1);
-await host.activate(v1, 0);
+const preserve = "387b8e18b080149c473c6e815016b16ece411e2966eb016cb13a941d1161b9b7";
+const trim = "8046cb663cbac3e79d03fbecd74fda68cd32256b9eee010de2a61f32fdb16946";
+await host.load("examples/ts-plugins/preserve.mjs", preserve);
+await host.activate(preserve, 0);
 await host.begin({ run: 1, kind: "call-tool", context: "small", channels: ["a"],
   payload: "  example  ", binding: "lease-1" });
-await host.load("examples/ts-plugins/v2.mjs", v2);
-await host.activate(v2, 1);
+await host.load("examples/ts-plugins/trim.mjs", trim);
+await host.activate(trim, 1);
 // Revalidate the external lease immediately before executing.
-const result = await host.execute(1, "lease-1"); // still v1, preserves whitespace
-await host.activate(v1, 2); // rollback for future tasks
+const result = await host.execute(1, "lease-1"); // still preserve, preserves whitespace
+await host.activate(preserve, 2); // rollback for future tasks
 ```
 
 Reopen with the same configuration and load every required digest again;

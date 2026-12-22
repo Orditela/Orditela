@@ -245,12 +245,8 @@ fn bridge_serves_manifest_mount_perform_over_stdio() {
 /// completes a perform end-to-end.
 #[test]
 fn go_sdk_end_to_end() {
-    let Some(go) = which("go") else {
-        eprintln!("go toolchain not on PATH; skipping go e2e");
-        return;
-    };
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/go-echo");
-    let output = Command::new(go)
+    let output = Command::new("go")
         .arg("run")
         .arg(".")
         .current_dir(&root)
@@ -271,12 +267,8 @@ fn go_sdk_end_to_end() {
 /// EffectHandler through `sdk/dart` and settles a perform end-to-end.
 #[test]
 fn dart_sdk_end_to_end() {
-    let Some(dart) = which("dart") else {
-        eprintln!("dart toolchain not on PATH; skipping dart e2e");
-        return;
-    };
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/dart-echo");
-    let pub_get = Command::new(&dart)
+    let pub_get = Command::new("dart")
         .args(["pub", "get", "--offline"])
         .current_dir(&root)
         .output()
@@ -286,7 +278,7 @@ fn dart_sdk_end_to_end() {
         "dart pub get failed: {}",
         String::from_utf8_lossy(&pub_get.stderr)
     );
-    let output = Command::new(dart)
+    let output = Command::new("dart")
         .arg("run")
         .current_dir(&root)
         .env("ORDITELA_BRIDGE", env!("CARGO_BIN_EXE_orditela-bridge"))
@@ -308,12 +300,8 @@ fn dart_sdk_end_to_end() {
 /// sources directly.
 #[test]
 fn typescript_sdk_end_to_end() {
-    let Some(node) = which("node") else {
-        eprintln!("node runtime not on PATH; skipping typescript e2e");
-        return;
-    };
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ts-echo");
-    let output = Command::new(node)
+    let output = Command::new("node")
         .arg("main.ts")
         .current_dir(&root)
         .env("ORDITELA_BRIDGE", env!("CARGO_BIN_EXE_orditela-bridge"))
@@ -327,13 +315,4 @@ fn typescript_sdk_end_to_end() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("SETTLED pong:ping"), "stdout: {stdout}");
     assert!(stdout.contains("SPAN 00-"), "stdout: {stdout}");
-}
-
-fn which(name: &str) -> Option<String> {
-    std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths)
-            .map(|dir| dir.join(name))
-            .find(|path| path.is_file())
-            .map(|path| path.to_string_lossy().into_owned())
-    })
 }

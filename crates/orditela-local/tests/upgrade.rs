@@ -12,7 +12,7 @@ const JOURNAL_APP: i64 = 0x4f52444a;
 const ARTIFACT_APP: i64 = 0x4f524441;
 const CURRENT: i64 = 2;
 
-const JOURNAL_V1: &str = "
+const INITIAL_JOURNAL: &str = "
 CREATE TABLE owner (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     domain TEXT NOT NULL,
@@ -47,7 +47,7 @@ CREATE TABLE effects (
 );
 ";
 
-const ARTIFACT_V1: &str = "
+const INITIAL_ARTIFACT: &str = "
 CREATE TABLE revisions (
     domain TEXT NOT NULL,
     revision INTEGER NOT NULL,
@@ -90,7 +90,7 @@ fn migration_ledger(path: &Path) -> Vec<i64> {
 /// step, every v1 row survives verbatim, and the upgraded store serves
 /// the host API normally.
 #[test]
-fn journal_v1_upgrades_in_place_preserving_rows() {
+fn journal_upgrades_in_place_preserving_rows() {
     let dir = tempfile::tempdir().unwrap();
     let journal = dir.path().join("journal.sqlite3");
     {
@@ -99,7 +99,7 @@ fn journal_v1_upgrades_in_place_preserving_rows() {
             "PRAGMA application_id = {JOURNAL_APP}; PRAGMA user_version = 1;"
         ))
         .unwrap();
-        conn.execute_batch(JOURNAL_V1).unwrap();
+        conn.execute_batch(INITIAL_JOURNAL).unwrap();
         conn.execute(
             "INSERT INTO owner (id, domain, epoch) VALUES (1, 'dom-legacy', 0)",
             [],
@@ -138,7 +138,7 @@ fn journal_v1_upgrades_in_place_preserving_rows() {
 /// The artifact store obeys the same matrix: a v1 file upgrades in place
 /// and its committed revisions remain readable.
 #[test]
-fn artifact_v1_upgrades_in_place_preserving_revisions() {
+fn artifact_upgrades_in_place_preserving_revisions() {
     let dir = tempfile::tempdir().unwrap();
     let store_path = dir.path().join("artifacts.sqlite3");
     {
@@ -147,7 +147,7 @@ fn artifact_v1_upgrades_in_place_preserving_revisions() {
             "PRAGMA application_id = {ARTIFACT_APP}; PRAGMA user_version = 1;"
         ))
         .unwrap();
-        conn.execute_batch(ARTIFACT_V1).unwrap();
+        conn.execute_batch(INITIAL_ARTIFACT).unwrap();
         conn.execute(
             "INSERT INTO revisions (domain, revision, body)
              VALUES ('dom-legacy', 3, 'legacy-body')",

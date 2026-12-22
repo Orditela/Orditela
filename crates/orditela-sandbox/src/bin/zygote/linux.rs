@@ -32,7 +32,7 @@ const ACCESS_FS_EXECUTE: u64 = 1 << 0;
 const ACCESS_FS_WRITE_FILE: u64 = 1 << 1;
 const ACCESS_FS_READ_FILE: u64 = 1 << 2;
 const ACCESS_FS_READ_DIR: u64 = 1 << 3;
-const ACCESS_FS_ALL_V1: u64 = (1 << 13) - 1;
+const BASE_FS_ACCESS: u64 = (1 << 13) - 1;
 /// A read-only grant: traverse, read and execute, never mutate.
 const ACCESS_FS_READ: u64 = ACCESS_FS_EXECUTE | ACCESS_FS_READ_FILE | ACCESS_FS_READ_DIR;
 
@@ -171,7 +171,7 @@ fn landlock_scope(writable_root: Option<&Path>) -> Result<(), ()> {
     if landlock_abi() < 1 {
         return Err(());
     }
-    let ruleset = landlock_ruleset(ACCESS_FS_ALL_V1)?;
+    let ruleset = landlock_ruleset(BASE_FS_ACCESS)?;
     landlock_grant(ruleset, Path::new("/"), ACCESS_FS_READ)?;
     landlock_grant(
         ruleset,
@@ -179,7 +179,7 @@ fn landlock_scope(writable_root: Option<&Path>) -> Result<(), ()> {
         ACCESS_FS_READ_FILE | ACCESS_FS_WRITE_FILE,
     )?;
     if let Some(root) = writable_root {
-        landlock_grant(ruleset, root, ACCESS_FS_ALL_V1)?;
+        landlock_grant(ruleset, root, BASE_FS_ACCESS)?;
     }
     landlock_restrict(ruleset)
 }
@@ -232,7 +232,10 @@ fn denied_syscalls(no_children: bool, net_deny: bool) -> Vec<(libc::c_long, u32)
         for number in [
             libc::SYS_clone,
             libc::SYS_clone3,
+            // AArch64 has only clone and clone3 for process creation.
+            #[cfg(not(target_arch = "aarch64"))]
             libc::SYS_fork,
+            #[cfg(not(target_arch = "aarch64"))]
             libc::SYS_vfork,
         ] {
             denied.push((number, libc::EPERM as u32));
@@ -255,9 +258,7 @@ fn parse_u64_option(value: &str) -> Result<Option<u64>, ()> {
 }
 
 fn cgroup_root_default() -> std::path::PathBuf {
-    std::env::var_os("ORDITELA_CGROUP_ROOT")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("/sys/fs/cgroup"))
+    std::path::PathBuf::from("/sys/fs/cgroup")
 }
 
 fn cgroup_controllers(root: &Path) -> Result<Vec<String>, ()> {

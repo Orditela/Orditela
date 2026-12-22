@@ -188,10 +188,15 @@ See the [glossary](GLOSSARY.md) for execution and authority terms.
 
 ## Engineering checks
 
+The SDK integration tests require Go, Dart and Node with native TypeScript
+support on `PATH`. They launch each example against the Rust bridge.
+
 ```sh
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo build --locked --workspace
 cargo test --locked --workspace
+node --test sdk/typescript/plugins.test.ts
 ```
 
 On Windows, run `cargo test --locked -p orditela-sandbox --test winbox`

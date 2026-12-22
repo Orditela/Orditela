@@ -61,13 +61,10 @@ pub struct Linux {
 
 impl Linux {
     /// The platform adapter over the discovered `orditela-zygote`
-    /// helper: `ORDITELA_ZYGOTE` wins, then a sibling of the running
+    /// helper: first a sibling of the running
     /// executable, then `PATH`. Absent helper is a refusal, never a
     /// degraded spawn.
     pub fn detect() -> Result<Self, Refusal> {
-        if let Some(path) = std::env::var_os("ORDITELA_ZYGOTE").map(PathBuf::from) {
-            return Self::at(path).usable();
-        }
         if let Ok(exe) = std::env::current_exe() {
             let sibling = exe.with_file_name("orditela-zygote");
             if sibling.is_file() {
@@ -178,9 +175,7 @@ impl Linux {
 }
 
 fn cgroup_root() -> PathBuf {
-    std::env::var_os("ORDITELA_CGROUP_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/sys/fs/cgroup"))
+    PathBuf::from("/sys/fs/cgroup")
 }
 
 fn flag(bit: bool) -> &'static str {
@@ -289,7 +284,7 @@ mod tests {
     use crate::ResourceLimits;
 
     #[test]
-    fn probe_parser_requires_cgroup_v2_fact() {
+    fn probe_parser_requires_unified_cgroup_fact() {
         let probe = Primitives::parse("cgroup=ok\nuserns=ok\nseccomp=ok\n");
         assert!(probe.cgroup);
         assert!(probe.userns);

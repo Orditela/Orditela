@@ -288,7 +288,7 @@ impl Seatbelt {
 
     /// Use an explicit Darwin resource-guard helper. This constructor is
     /// primarily for tests and staged installations; production detection
-    /// uses `ORDITELA_DARWIN_GUARD`, an executable sibling, then `PATH`.
+    /// uses an executable sibling, then `PATH`.
     pub fn with_guard(mut self, guard: impl Into<PathBuf>) -> Self {
         self.guard = Some(guard.into());
         self
@@ -340,11 +340,6 @@ impl Seatbelt {
 }
 
 fn detect_darwin_guard() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("ORDITELA_DARWIN_GUARD").map(PathBuf::from)
-        && path.is_file()
-    {
-        return Some(path);
-    }
     if let Ok(exe) = std::env::current_exe() {
         let sibling = exe.with_file_name("orditela-darwin-guard");
         if sibling.is_file() {
@@ -444,6 +439,9 @@ impl Adapter for Seatbelt {
                     .unwrap_or_else(|| PathBuf::from("orditela-darwin-guard")),
             );
             guarded.args(darwin_guard_args(spec.resources));
+            // The domain's environment is not the supervisor's. Both ends
+            // of the control channel must use the supervisor's directory.
+            guarded.arg("--control-dir").arg(std::env::temp_dir());
             guarded
                 .arg("--")
                 .arg(seatbelt.get_program())

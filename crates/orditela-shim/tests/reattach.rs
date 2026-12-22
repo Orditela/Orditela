@@ -147,12 +147,13 @@ fn competing_exec_invocations_share_one_weighted_memory_scope() {
                 "exec",
                 "--memory-priority-weight",
                 weight,
+                "--memory-scope-dir",
+                scope.to_str().unwrap(),
                 "--",
                 "/bin/sh",
                 "-c",
                 "sleep 1",
             ])
-            .env("ORDITELA_MEMORY_SCOPE_DIR", &scope)
             .spawn()
             .unwrap()
     };
@@ -199,6 +200,10 @@ fn exec_returns_structured_resource_budget_exceeded_receipt() {
     let output = Command::new(shim)
         .args([
             "exec",
+            "--memory-priority-weight",
+            "7",
+            "--host-headroom",
+            "0",
             "--memory-soft",
             "16777216",
             "--memory-hard",
@@ -211,8 +216,6 @@ fn exec_returns_structured_resource_budget_exceeded_receipt() {
             "0",
             "0",
         ])
-        .env("ORDITELA_MEMORY_PRIORITY_WEIGHT", "7")
-        .env("ORDITELA_HOST_HEADROOM_BYTES", "0")
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(75));

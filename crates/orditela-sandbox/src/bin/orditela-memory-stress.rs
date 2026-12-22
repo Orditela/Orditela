@@ -29,7 +29,11 @@ fn allocate_mib(mib: usize) -> Vec<Vec<u8>> {
     retained
 }
 
-fn spawn_child(child_mib: usize, grandchild_mib: usize) -> Option<std::process::Child> {
+fn spawn_child(
+    child_mib: usize,
+    grandchild_mib: usize,
+    announce: bool,
+) -> Option<std::process::Child> {
     if child_mib == 0 {
         return None;
     }
@@ -40,7 +44,10 @@ fn spawn_child(child_mib: usize, grandchild_mib: usize) -> Option<std::process::
         grandchild_mib.to_string(),
         "0".to_owned(),
     ]);
-    command.spawn().ok()
+    if announce {
+        command.arg("--announce-pids");
+    }
+    Some(command.spawn().expect("start memory fixture child"))
 }
 
 fn main() -> ExitCode {
@@ -57,7 +64,11 @@ fn main() -> ExitCode {
         .get(2)
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(0);
-    let mut child = spawn_child(child_mib, grandchild_mib);
+    let announce = args.get(3).is_some_and(|s| s == "--announce-pids");
+    if announce {
+        println!("{}", std::process::id());
+    }
+    let mut child = spawn_child(child_mib, grandchild_mib, announce);
     let retained = allocate_mib(mib);
     std::hint::black_box(&retained);
     if let Some(child) = child.as_mut() {

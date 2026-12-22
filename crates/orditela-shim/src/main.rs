@@ -100,7 +100,8 @@ orditela-shim: detached execution daemon with durable reattach
   orditela-shim host-sim --dir DIR --shim BIN [--domain NAME] [--events N]
       synthetic host: spawn a detached daemon then exit immediately
   orditela-shim exec [--memory-soft BYTES] [--memory-hard BYTES]
-      [--memory-priority-weight N] [--host-headroom BYTES] [--receipt PATH] -- PROGRAM [ARGS...]
+      [--memory-priority-weight N] [--host-headroom BYTES] [--memory-scope-dir DIR]
+      [--receipt PATH] -- PROGRAM [ARGS...]
       delegate one process tree under declarative memory governance
 ";
 
@@ -331,16 +332,8 @@ fn run_daemon(dir: &Path, id: &str, domain: &str, count: u64) -> std::io::Result
     Ok(())
 }
 
-fn parse_env(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|value| !value.is_empty())
-}
-
 fn memory_contract(args: &[String]) -> Result<MemoryGovernanceContract, String> {
-    let weight = MemoryGovernanceContract::bytes(
-        arg(args, "--memory-priority-weight"),
-        parse_env("ORDITELA_MEMORY_PRIORITY_WEIGHT"),
-        1,
-    )?;
+    let weight = MemoryGovernanceContract::bytes(arg(args, "--memory-priority-weight"), 1)?;
     if weight == 0 {
         return Err("memory priority weight must be non-zero".to_owned());
     }
@@ -348,17 +341,14 @@ fn memory_contract(args: &[String]) -> Result<MemoryGovernanceContract, String> 
         priority_weight: weight,
         host_headroom_bytes: MemoryGovernanceContract::bytes(
             arg(args, "--host-headroom"),
-            parse_env("ORDITELA_HOST_HEADROOM_BYTES"),
             4 * 1024 * 1024 * 1024,
         )?,
         soft_cap_bytes: MemoryGovernanceContract::bytes(
             arg(args, "--memory-soft"),
-            parse_env("ORDITELA_MEMORY_SOFT_CAP_BYTES"),
             64 * 1024 * 1024,
         )?,
         hard_cap_bytes: MemoryGovernanceContract::bytes(
             arg(args, "--memory-hard"),
-            parse_env("ORDITELA_MEMORY_HARD_CAP_BYTES"),
             96 * 1024 * 1024,
         )?,
     })
@@ -395,7 +385,9 @@ fn managed_exec(args: &[String]) -> Result<u8, Box<dyn std::error::Error>> {
 
     #[cfg(any(unix, windows))]
     {
-        let exit = memory_scope::exec_in_shared_scope(contract, program, &args[separator + 2..])?;
+        let scope = arg(shim_args, "--memory-scope-dir").map(PathBuf::from);
+        let exit =
+            memory_scope::exec_in_shared_scope(contract, scope, program, &args[separator + 2..])?;
         if let Some((resident_bytes, reason)) = exit.budget {
             write_budget_receipt(receipt.as_deref(), contract, resident_bytes, &reason)?;
             return Ok(75);

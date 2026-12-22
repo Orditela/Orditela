@@ -146,16 +146,11 @@ fn pipe_names(socket: &Path) -> (PathBuf, PathBuf) {
     )
 }
 
-/// Locate the relay helper: `ORDITELA_ADP_RELAY` wins, then a sibling
+/// Locate the relay helper: first a sibling
 /// of the running executable, then `PATH` — the same discovery the
 /// confiner helpers use.
 #[cfg(windows)]
 fn relay_binary() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("ORDITELA_ADP_RELAY").map(PathBuf::from)
-        && path.is_file()
-    {
-        return Some(path);
-    }
     if let Ok(exe) = std::env::current_exe() {
         for name in ["orditela-adp-relay.exe", "orditela-adp-relay"] {
             let sibling = exe.with_file_name(name);
@@ -182,10 +177,19 @@ impl AdpServer {
     /// `socket` is the pipe name; `\\.\pipe\` is prepended when absent.
     /// Fails closed: without the relay helper there is no listener.
     pub fn start(socket: &Path, shared: Arc<Shared>) -> std::io::Result<Self> {
-        let (public, upstream) = pipe_names(socket);
         let binary = relay_binary().ok_or_else(|| {
             std::io::Error::other("orditela-adp-relay helper is not discoverable")
         })?;
+        Self::start_with_relay(socket, shared, &binary)
+    }
+
+    /// Bind a Windows pipe using an explicitly selected relay executable.
+    pub fn start_with_relay(
+        socket: &Path,
+        shared: Arc<Shared>,
+        binary: &Path,
+    ) -> std::io::Result<Self> {
+        let (public, upstream) = pipe_names(socket);
         let relay = std::process::Command::new(binary)
             .arg(&public)
             .arg(&upstream)

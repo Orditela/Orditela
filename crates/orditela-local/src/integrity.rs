@@ -162,12 +162,11 @@ pub fn register(registry: &mut Registry) -> io::Result<()> {
 }
 
 pub fn registry() -> io::Result<Registry> {
-    let selected = match env::var("ORDITELA_SHA256") {
-        Ok(name) => name,
-        Err(env::VarError::NotPresent) => "sha2".to_owned(),
-        Err(_) => return Err(io::Error::other("unknown_sha256_provider")),
-    };
-    let (provider, hash) = hash_provider(&selected)?;
+    registry_with_hash("sha2")
+}
+
+pub fn registry_with_hash(selected: &str) -> io::Result<Registry> {
+    let (provider, hash) = hash_provider(selected)?;
     let mut registry = Registry::default();
     registry.register("hash", provider, hash)?;
     register(&mut registry)?;

@@ -7,7 +7,10 @@ use std::{
 };
 
 pub fn command(args: &[&str]) -> io::Result<()> {
-    let registry = integrity::registry()?;
+    let (registry, args) = match args {
+        ["--sha256", name, rest @ ..] => (integrity::registry_with_hash(name)?, rest),
+        _ => (integrity::registry()?, args),
+    };
     let result = match args {
         ["list"] => json!(
             registry

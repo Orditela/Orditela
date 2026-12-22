@@ -382,21 +382,12 @@ mod adp {
 
     #[test]
     fn adp_serves_tree_trace_steer_replay() {
-        // On Windows the endpoint is a named pipe under `\\.\pipe\`;
-        // the relay helper is located through `ORDITELA_ADP_RELAY`.
         #[cfg(unix)]
         let dir = tempfile::tempdir().unwrap();
         #[cfg(unix)]
         let socket = dir.path().join("adp.sock");
         #[cfg(windows)]
         let socket = PathBuf::from(format!(r"\\.\pipe\orditela-adp-{}", std::process::id()));
-        #[cfg(windows)]
-        unsafe {
-            std::env::set_var(
-                "ORDITELA_ADP_RELAY",
-                env!("CARGO_BIN_EXE_orditela-adp-relay"),
-            );
-        }
         let mut session = Session::admit(
             manifest(
                 "",
@@ -404,7 +395,15 @@ mod adp {
             ),
             8,
         );
+        #[cfg(unix)]
         let server = AdpServer::start(&socket, session.shared()).unwrap();
+        #[cfg(windows)]
+        let server = AdpServer::start_with_relay(
+            &socket,
+            session.shared(),
+            std::path::Path::new(env!("CARGO_BIN_EXE_orditela-adp-relay")),
+        )
+        .unwrap();
         let mut client = Client::connect(&socket);
         assert_eq!(client.ask("HELLO 1"), vec!["WELCOME 1"]);
         // Version mismatch refuses.

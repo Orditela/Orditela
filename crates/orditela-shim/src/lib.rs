@@ -107,9 +107,7 @@ pub fn spawn_detached(program: &Path, args: &[String], dir: &Path) -> io::Result
     command.spawn()
 }
 
-/// Declarative memory governance delegated by an L7 orchestrator. Values may
-/// be supplied as CLI parameters or through the `ORDITELA_*` environment
-/// contract documented by the shim.
+/// Declarative memory governance delegated through explicit shim options.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MemoryGovernanceContract {
     /// Weighted fair-share priority for the delegated workload.
@@ -123,10 +121,9 @@ pub struct MemoryGovernanceContract {
 }
 
 impl MemoryGovernanceContract {
-    /// Resolve one byte value from a CLI parameter, then an environment variable.
-    pub fn bytes(flag: Option<&str>, env: Option<String>, default: u64) -> Result<u64, String> {
-        let value = flag.map(str::to_owned).or(env);
-        match value {
+    /// Resolve a byte value from a CLI parameter or its default.
+    pub fn bytes(flag: Option<&str>, default: u64) -> Result<u64, String> {
+        match flag {
             Some(value) => value
                 .parse::<u64>()
                 .map_err(|_| format!("invalid memory byte value {value}")),

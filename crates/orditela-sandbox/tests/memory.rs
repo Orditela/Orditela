@@ -47,39 +47,45 @@ fn stress(args: &[&str]) -> Command {
     command
 }
 
-fn stress_pids() -> Vec<u32> {
-    let output = Command::new("/usr/bin/pgrep")
-        .args(["-f", "orditela-memory-stress"])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| line.trim().parse::<u32>().ok())
-        .collect()
+fn stress_tree(stdout: std::process::ChildStdout) -> Vec<u32> {
+    let (tx, rx) = channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().take(3) {
+            tx.send(line.unwrap().parse::<u32>().unwrap()).unwrap();
+        }
+    });
+    let mut pids = (0..3)
+        .map(|_| {
+            rx.recv_timeout(Duration::from_secs(5))
+                .expect("stress process did not start")
+        })
+        .collect::<Vec<_>>();
+    pids.sort_unstable();
+    pids.dedup();
+    assert_eq!(pids.len(), 3);
+    pids
 }
 
-fn wait_for_stress_count(count: usize, timeout: Duration) -> Vec<u32> {
-    let deadline = Instant::now() + timeout;
+fn assert_reaped(pids: &[u32]) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let selection = pids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
     loop {
-        let pids = stress_pids();
-        if pids.len() >= count {
-            return pids;
+        let output = Command::new("/bin/ps")
+            .args(["-p", &selection, "-o", "pid="])
+            .output()
+            .unwrap();
+        assert!(output.stderr.is_empty(), "{output:?}");
+        if output.status.code() == Some(1) && output.stdout.is_empty() {
+            return;
         }
-        assert!(Instant::now() < deadline, "stress tree did not start");
-        thread::sleep(Duration::from_millis(25));
-    }
-}
-
-fn wait_for_no_stress(timeout: Duration) -> Result<(), Vec<u32>> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let pids = stress_pids();
-        if pids.is_empty() {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(pids);
-        }
+        assert!(
+            Instant::now() < deadline,
+            "stress processes survived: {output:?}"
+        );
         thread::sleep(Duration::from_millis(25));
     }
 }
@@ -146,7 +152,14 @@ fn process_tree_is_measured_throttled_updated_and_evicted_without_orphans() {
     // Parent 8 MiB + child 24 MiB + grandchild 48 MiB. Every byte is
     // non-compressible anonymous memory, so Darwin's physical footprint must
     // account for all three generations.
-    let mut confined = place(&adapter, spec, &domain, &stress(&["8", "24", "48"])).unwrap();
+    let mut confined = place(
+        &adapter,
+        spec,
+        &domain,
+        &stress(&["8", "24", "48", "--announce-pids"]),
+    )
+    .unwrap();
+    let started = stress_tree(confined.take_stdout().unwrap());
     let stderr = confined.take_stderr().unwrap();
     let events = event_stream(stderr);
 
@@ -192,18 +205,7 @@ fn process_tree_is_measured_throttled_updated_and_evicted_without_orphans() {
 
     let status = confined.wait().unwrap();
     assert_eq!(status.code(), Some(75));
-    // Give launchd one short reap turn for grandchildren that were re-parented
-    // during SIGKILL, then prove no live fixture process remains anywhere.
-    thread::sleep(Duration::from_millis(100));
-    let pgrep = Command::new("/usr/bin/pgrep")
-        .args(["-f", "orditela-memory-stress"])
-        .output()
-        .unwrap();
-    assert!(
-        !pgrep.status.success() && pgrep.stdout.is_empty(),
-        "orphaned memory-stress process survived eviction: {}",
-        String::from_utf8_lossy(&pgrep.stdout)
-    );
+    assert_reaped(&started);
 }
 
 #[test]
@@ -217,10 +219,15 @@ fn guard_sigkill_still_reaps_entire_process_tree_without_orphans() {
     let domain = Domain::read_only();
     let spec = memory_spec(resources);
     let adapter = adapter();
-    let mut confined = place(&adapter, spec, &domain, &stress(&["1", "1", "1"])).unwrap();
+    let mut confined = place(
+        &adapter,
+        spec,
+        &domain,
+        &stress(&["1", "1", "1", "--announce-pids"]),
+    )
+    .unwrap();
     let guard_pid = confined.id();
-    let started = wait_for_stress_count(3, Duration::from_secs(5));
-    assert!(started.len() >= 3, "incomplete stress tree: {started:?}");
+    let started = stress_tree(confined.take_stdout().unwrap());
 
     let killed = Command::new("/bin/kill")
         .args(["-KILL", &guard_pid.to_string()])
@@ -230,14 +237,7 @@ fn guard_sigkill_still_reaps_entire_process_tree_without_orphans() {
     let status = confined.wait().unwrap();
     assert_eq!(status.code(), None, "guard should itself receive SIGKILL");
 
-    if let Err(leftover) = wait_for_no_stress(Duration::from_secs(3)) {
-        for pid in &leftover {
-            let _ = Command::new("/bin/kill")
-                .args(["-KILL", &pid.to_string()])
-                .status();
-        }
-        panic!("orphaned memory-stress processes survived guard SIGKILL: {leftover:?}");
-    }
+    assert_reaped(&started);
 }
 
 #[test]

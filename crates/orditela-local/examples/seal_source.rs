@@ -10,7 +10,7 @@ fn main() -> std::io::Result<()> {
     let [root, state] = args.as_slice() else {
         return Err(std::io::Error::other("usage: seal_source ROOT NEW_STATE"));
     };
-    let mut registry = integrity::registry()?;
+    let mut registry = integrity::registry_with_hash("ring")?;
     let write = registry.get::<Write, Product>("write")?;
     let verify = registry.get::<PathBuf, Value>("verify")?;
     let confirm = Capability::new(move |product: Product| {

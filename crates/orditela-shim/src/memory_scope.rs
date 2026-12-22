@@ -142,9 +142,6 @@ fn create_private_scope_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 fn scope_dir() -> PathBuf {
-    if let Some(path) = std::env::var_os("ORDITELA_MEMORY_SCOPE_DIR") {
-        return PathBuf::from(path);
-    }
     if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
         return PathBuf::from(runtime).join("orditela-memory-scope");
     }
@@ -694,10 +691,11 @@ fn resolve_delegated_program(program: &str, cwd: &Path) -> Option<String> {
 
 pub fn exec_in_shared_scope(
     contract: MemoryGovernanceContract,
+    scope: Option<PathBuf>,
     program: &str,
     args: &[String],
 ) -> Result<ScopeExit, Box<dyn std::error::Error>> {
-    let dir = scope_dir();
+    let dir = scope.unwrap_or_else(scope_dir);
     ensure_scope_daemon(&dir)?;
     let mut stream = connect_scope(&dir)?;
     let cwd = std::env::current_dir()?;

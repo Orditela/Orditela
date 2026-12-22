@@ -20,6 +20,7 @@ const STORE: &str = "artifacts.sqlite3";
 const HELP: &str = "\
 orditela: local, trusted-operator host
 
+  orditela integrity [--sha256 sha2|ring] COMMAND
   orditela integrity list                         list registered local capabilities
   orditela integrity hash FILE                    SHA-256 of one file
   orditela integrity manifest ROOT                print the source manifest

@@ -65,13 +65,10 @@ pub struct AppContainer {
 
 impl AppContainer {
     /// The platform adapter over the discovered `orditela-winbox`
-    /// helper: `ORDITELA_WINBOX` wins, then a sibling of the running
+    /// helper: first a sibling of the running
     /// executable, then `PATH`. An absent helper is a refusal, never a
     /// degraded spawn.
     pub fn detect() -> Result<Self, Refusal> {
-        if let Some(path) = std::env::var_os("ORDITELA_WINBOX").map(PathBuf::from) {
-            return Self::at(path).usable();
-        }
         if let Ok(exe) = std::env::current_exe() {
             for name in ["orditela-winbox.exe", "orditela-winbox"] {
                 let sibling = exe.with_file_name(name);

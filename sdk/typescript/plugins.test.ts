@@ -6,8 +6,8 @@ import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { ToolError, ToolHost, type ToolPort } from "./orditela.ts";
 
-const v1 = new URL("../../examples/ts-plugins/v1.mjs", import.meta.url);
-const v2 = new URL("../../examples/ts-plugins/v2.mjs", import.meta.url);
+const preserve = new URL("../../examples/ts-plugins/preserve.mjs", import.meta.url);
+const trim = new URL("../../examples/ts-plugins/trim.mjs", import.meta.url);
 const first = "387b8e18b080149c473c6e815016b16ece411e2966eb016cb13a941d1161b9b7";
 const second = "8046cb663cbac3e79d03fbecd74fda68cd32256b9eee010de2a61f32fdb16946";
 const config = { domain: "lab", channels: ["a", "b"], allowed: ["a", "b"], ceiling: 2 };
@@ -32,7 +32,7 @@ test("closed or confused peers cannot dispatch on a lookup", async () => {
       ? '{"ok":true,"data":{}}' : process.argv[1]));
   `;
   const host = await ToolHost.start(process.execPath, ["-e", peer, JSON.stringify(frame)], port);
-  await host.load(v1, first);
+  await host.load(preserve, first);
   await assert.rejects(host.recover(1), /interrupted/);
   await host.close();
   assert.equal(calls, 0);
@@ -61,7 +61,7 @@ for (const name of ["local", "headless"]) {
       try { await host.close(); } finally { await rm(root, { recursive: true }); }
     });
     await host.open({ ...config, learn: ["small"], ceiling: 3 });
-    await host.load(v1, first);
+    await host.load(preserve, first);
     await host.activate(first, 0);
     async function train(kind: string, offset: number, expected: number) {
       const training = [offset + 1, offset + 2];
@@ -113,7 +113,7 @@ for (const name of ["local", "headless"]) {
   test(`${name}: another action or plugin cannot inherit an untested preference`, async (t) => {
     const { host, report } = await trainedHost(t);
     const model = await host.begin({ ...both(7), kind: "call-model" });
-    await host.load(v2, second);
+    await host.load(trim, second);
     await host.activate(second, 1);
     const next = await host.begin(both(8));
     assert.deepEqual([model.channel, next.channel], ["a", "a"]);
@@ -149,16 +149,16 @@ for (const name of ["local", "headless"]) {
       try { await host.close(); } finally { await rm(root, { recursive: true }); }
     });
     await host.open(config);
-    await assert.rejects(host.load(v2, first), /digest mismatch/);
+    await assert.rejects(host.load(trim, first), /digest mismatch/);
     await assert.rejects(host.activate(first, 0), ToolError);
-    await host.load(v1, first);
+    await host.load(preserve, first);
     await host.activate(first, 0);
     const pinned = await host.begin(request(1));
     assert.equal(pinned.plugin, first);
     assert.equal((await host.yield(1)).state, "yielded");
     await host.begin(request(3));
     await host.begin(request(4, "b"));
-    await host.load(v2, second);
+    await host.load(trim, second);
     await host.activate(second, 1);
     await assert.rejects(host.activate(first, 1), ToolError);
     await host.begin(request(2, "b"));
@@ -173,13 +173,13 @@ for (const name of ["local", "headless"]) {
 
     host = await start();
     assert.equal((await host.open(config)).plugin, second);
-    await host.load(v2, second);
+    await host.load(trim, second);
     await assert.rejects(host.resume(1, "lease-1"), ToolError);
     assert.deepEqual(writes, [2, 3]);
     assert.equal((await host.inspect(1)).state, "yielded");
     assert.equal((await host.recover(3)).state, "in_doubt");
     assert.deepEqual(queries, []);
-    await host.load(v1, first);
+    await host.load(preserve, first);
     await assert.rejects(host.execute(4, "lease-4"), ToolError);
     await host.grant("b");
     await assert.rejects(host.execute(4, "lease-4"), ToolError);

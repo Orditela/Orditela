@@ -20,15 +20,15 @@ bin="$tmp/build/debug/orditela"
 second="$tmp/build/debug/examples/seal_source"
 "$bin" integrity list
 "$bin" integrity hash README.md
-ORDITELA_SHA256=ring "$bin" integrity hash README.md
+"$bin" integrity --sha256 ring hash README.md
 "$bin" integrity verify .
 ```
 
-`check` needs a trusted AOR 0.2.0 (`aor-runtime` package). `write` and `seal`
+`check` needs a trusted `aor-runtime` with the `--data-dir` option. `write` and `seal`
 also need Acativa 0.3.0 and `/usr/bin/sqlite3` for a fresh private database.
-`lookup` of a successful write uses Acativa. Point `ORDITELA_AOR_BIN` and
-`ORDITELA_ACATIVA_BIN` at verified absolute executable paths or use a trusted
-PATH. Binaries, credentials and dependency caches are not in the archive.
+`lookup` of a successful write uses Acativa. Put verified `aor` and `acativa`
+executables on a trusted PATH. Binaries, credentials and dependency caches
+are not in the archive.
 
 ```sh
 cp -R docs "$tmp/first"
@@ -36,7 +36,7 @@ cp -R docs "$tmp/second"
 "$bin" integrity check "$tmp/first"
 "$bin" integrity write "$tmp/job-a" "$tmp/first"
 "$bin" integrity lookup "$tmp/job-a"
-ORDITELA_SHA256=ring "$second" "$tmp/second" "$tmp/job-b"
+"$second" "$tmp/second" "$tmp/job-b"
 "$bin" integrity lookup "$tmp/job-b"
 cmp "$tmp/first/SHA256SUMS" "$tmp/second/SHA256SUMS"
 "$bin" integrity verify "$tmp/first"
@@ -71,8 +71,8 @@ not a dynamic plugin ABI or a sandbox. Only register code you trust.
 | `lookup` | `PathBuf → Value` | Checks original SDK and Acativa receipts by private state, not today's tree |
 | `verify` | `PathBuf → Value` | Independently checks the current manifest, no publishing |
 
-For replacement, select `ORDITELA_SHA256=sha2` (default) or `ring` before
-constructing the registry. Both consume identical bytes. This changes the
+Select `--sha256 sha2` (default) or `--sha256 ring` before the command, or call
+`registry_with_hash` in Rust. Both consume identical bytes. This changes the
 source-file digest implementation, not the authority or receipt format.
 Another host may register its own `Capability<Vec<u8>, String>` as `hash`
 in an empty `Registry`, then call `orditela_local::integrity::register` and

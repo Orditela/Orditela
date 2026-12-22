@@ -8,6 +8,7 @@ use std::ffi::OsStr;
 use std::io::{Read as _, Write as _};
 use std::mem::MaybeUninit;
 use std::os::unix::process::CommandExt as _;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -29,6 +30,7 @@ const PROC_FLAG_INEXIT: u32 = 4;
 struct Config {
     limits: ResourceLimits,
     sample: Duration,
+    control_dir: PathBuf,
     program: std::ffi::OsString,
     args: Vec<String>,
 }
@@ -47,6 +49,7 @@ fn parse_u64_option(value: &str) -> Result<Option<u64>, String> {
 fn parse(args: &[String]) -> Result<Config, String> {
     let mut limits = ResourceLimits::NONE;
     let mut sample = Duration::from_millis(50);
+    let mut control_dir = std::env::temp_dir();
     let mut index = 0;
     while index < args.len() {
         let arg = &args[index];
@@ -58,11 +61,15 @@ fn parse(args: &[String]) -> Result<Config, String> {
             return Ok(Config {
                 limits,
                 sample,
+                control_dir,
                 program: OsStr::new(&program).to_os_string(),
                 args: args[index + 2..].to_vec(),
             });
         }
-        if let Some(value) = arg.strip_prefix("--memory-low=") {
+        if arg == "--control-dir" {
+            index += 1;
+            control_dir = PathBuf::from(args.get(index).ok_or("missing control directory")?);
+        } else if let Some(value) = arg.strip_prefix("--memory-low=") {
             limits.memory_low_bytes = parse_u64_option(value)?;
         } else if let Some(value) = arg.strip_prefix("--memory-soft=") {
             limits.memory_soft_cap_bytes = parse_u64_option(value)?;
@@ -622,12 +629,11 @@ fn autonomous_eviction_reason(
 }
 
 fn write_tree_status(
-    guard_pid: u32,
+    path: &Path,
     sample: Sample,
     limits: ResourceLimits,
     exceeded: Option<ResourceBudgetReason>,
 ) {
-    let path = darwin_status_path(guard_pid);
     let temporary = path.with_file_name(format!(
         "{}.tmp",
         path.file_name().unwrap_or_default().to_string_lossy()
@@ -640,21 +646,20 @@ fn write_tree_status(
         exceeded,
     };
     if std::fs::write(&temporary, encode_tree_memory_measurement(measurement)).is_ok() {
-        let _ = std::fs::rename(&temporary, &path);
+        let _ = std::fs::rename(&temporary, path);
     }
 }
 
 fn apply_tree_action(
-    guard_pid: u32,
+    path: &Path,
     pids: &[libc::pid_t],
     root: libc::pid_t,
     held: &mut bool,
 ) -> bool {
-    let path = darwin_action_path(guard_pid);
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Ok(text) = std::fs::read_to_string(path) else {
         return false;
     };
-    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(path);
     match text.trim() {
         "resume" => {
             *held = false;
@@ -670,9 +675,8 @@ fn apply_tree_action(
     false
 }
 
-fn apply_control_update(limits: &mut ResourceLimits, guard_pid: u32) {
-    let path = darwin_control_path(guard_pid);
-    let Ok(text) = std::fs::read_to_string(&path) else {
+fn apply_control_update(limits: &mut ResourceLimits, path: &Path) {
+    let Ok(text) = std::fs::read_to_string(path) else {
         return;
     };
     match ResourceLimits::parse_control_record(&text) {
@@ -702,9 +706,14 @@ fn guard(config: Config) -> ExitCode {
     }
     // SAFETY: getpid has no failure mode and no memory-safety precondition.
     let guard_pid = unsafe { libc::getpid() } as u32;
-    let control = darwin_control_path(guard_pid);
-    let status = darwin_status_path(guard_pid);
-    let action = darwin_action_path(guard_pid);
+    let endpoint = |path: PathBuf| {
+        config
+            .control_dir
+            .join(path.file_name().expect("guard file name"))
+    };
+    let control = endpoint(darwin_control_path(guard_pid));
+    let status = endpoint(darwin_status_path(guard_pid));
+    let action = endpoint(darwin_action_path(guard_pid));
     let mut cache = TreeCache::default();
     let mut watchdog = match spawn_watchdog() {
         Ok(watchdog) => watchdog,
@@ -742,7 +751,7 @@ fn guard(config: Config) -> ExitCode {
     let mut externally_held = false;
 
     loop {
-        apply_control_update(&mut limits, guard_pid);
+        apply_control_update(&mut limits, &control);
         match watchdog.try_wait() {
             Ok(Some(_)) | Err(_) => {
                 terminate_tree(root, &mut cache, &mut child);
@@ -763,7 +772,7 @@ fn guard(config: Config) -> ExitCode {
         }
 
         let pids = cache.scan(root);
-        if apply_tree_action(guard_pid, &pids, root, &mut externally_held) {
+        if apply_tree_action(&action, &pids, root, &mut externally_held) {
             terminate_tree(root, &mut cache, &mut child);
             reap_watchdog(&mut watchdog);
             let _ = std::fs::remove_file(&control);
@@ -772,7 +781,7 @@ fn guard(config: Config) -> ExitCode {
             return ExitCode::from(EXIT_BUDGET_EXCEEDED);
         }
         let sample = measure(&pids);
-        write_tree_status(guard_pid, sample, limits, None);
+        write_tree_status(&status, sample, limits, None);
         if let Some(reason) = autonomous_eviction_reason(sample, limits) {
             let exceeded = ResourceBudgetExceeded {
                 resident_bytes: sample.resident_bytes,
@@ -781,7 +790,7 @@ fn guard(config: Config) -> ExitCode {
                 process_count: sample.process_count,
                 reason,
             };
-            write_tree_status(guard_pid, sample, limits, Some(exceeded.reason));
+            write_tree_status(&status, sample, limits, Some(exceeded.reason));
             emit(ResourceEvent::Exceeded(exceeded));
             terminate_tree(root, &mut cache, &mut child);
             reap_watchdog(&mut watchdog);
