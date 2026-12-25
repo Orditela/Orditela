@@ -36,7 +36,6 @@ pub fn check_file(root: &Path, proposal: Proposal) -> io::Result<CheckedFile> {
         Err(std::fs::TryLockError::WouldBlock) => vec![digest(&proposal.path)],
         Err(_) => return Err(error("resource_lock_unavailable")),
     };
-    let home = tempfile::tempdir()?;
     let resource = digest(&proposal.path);
     let identity = binding(&root, &proposal)?;
     let index = Index {
@@ -46,14 +45,7 @@ pub fn check_file(root: &Path, proposal: Proposal) -> io::Result<CheckedFile> {
         decisions: vec![identity.clone()],
         risks: Vec::new(),
     };
-    check_dispatch(
-        home.path(),
-        &identity,
-        &proposal.sha256,
-        &index,
-        &[resource],
-        &active,
-    )?;
+    check_dispatch(&identity, &proposal.sha256, &index, &[resource], &active)?;
     if !active.is_empty() {
         return Err(error("resource_busy"));
     }
@@ -162,7 +154,7 @@ impl FilePermit {
     }
 }
 
-/// Read, never complete, the original Acativa receipt and verify both
+/// Read, never complete, the original coordination receipt and verify both
 /// its immutable command identity and its outcome digest.
 pub fn check_receipt(dir: &Path, grant: &Value, result: &Value) -> io::Result<()> {
     let mut ac = open(dir, false)?;

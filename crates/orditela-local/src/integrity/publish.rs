@@ -1,5 +1,5 @@
 //! One invocation per new private state directory. The SDK journal owns
-//! every effect; the only additional cell is the private Acativa handoff.
+//! every effect; the only additional cell is the private coordination handoff.
 use super::*;
 use crate::LocalHost;
 use orditela_sdk::{

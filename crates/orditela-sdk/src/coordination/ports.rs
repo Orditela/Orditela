@@ -1,14 +1,14 @@
-//! Private pipes to the installed Acativa and AgentOps runtimes.
+//! In-process coordination ports backed by one authoritative rusqlite WAL store.
 use super::digest;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::fs::{self, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const PROTOCOL: &str = "acativa.runtime.v1";
+// These schema labels are persisted in M1-a databases and grants. They are
+// compatibility strings, not external executable dependencies.
 const WORKFLOW: &str = "acativa.workflow.v1";
 const PROJECTION: &str = "acativa.strategy-state.v1";
 const PREFIX: &str = "work-";
@@ -22,76 +22,9 @@ fn error(reason: &'static str) -> io::Error {
     io::Error::other(reason)
 }
 
-fn binary(name: &str) -> io::Result<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .filter(|p| p.is_absolute())
-        .map(|p| p.join(name))
-        .find(|p| p.is_file())
-        .ok_or_else(|| error("coordination_runtime_unavailable"))
-}
+mod runtime;
 
-struct Pipe {
-    child: Child,
-    reader: BufReader<ChildStdout>,
-    seq: u64,
-    database: Option<String>,
-}
-
-impl Pipe {
-    fn open(command: &mut Command) -> io::Result<Self> {
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| error("runtime_spawn_failed"))?;
-        let reader = BufReader::new(child.stdout.take().ok_or_else(|| error("missing_pipe"))?);
-        Ok(Self {
-            child,
-            reader,
-            seq: 0,
-            database: None,
-        })
-    }
-
-    fn request(&mut self, mut frame: Value) -> io::Result<Value> {
-        self.seq += 1;
-        frame["id"] = json!(self.seq);
-        let stdin = self
-            .child
-            .stdin
-            .as_mut()
-            .ok_or_else(|| error("closed_pipe"))?;
-        writeln!(stdin, "{frame}").map_err(|_| error("runtime_request_failed"))?;
-        let mut line = String::new();
-        self.reader
-            .read_line(&mut line)
-            .map_err(|_| error("runtime_read_failed"))?;
-        let answer: Value =
-            serde_json::from_str(&line).map_err(|_| error("runtime_invalid_response"))?;
-        if answer["id"] != self.seq
-            || answer.get("error").is_some()
-            || (frame.get("protocol").is_some() && answer["protocol"] != PROTOCOL)
-        {
-            return Err(error("runtime_refused"));
-        }
-        answer
-            .get("result")
-            .cloned()
-            .ok_or_else(|| error("missing_runtime_result"))
-    }
-
-    fn call(&mut self, op: &str, payload: Value) -> io::Result<Value> {
-        self.request(json!({"protocol":PROTOCOL,"operation":op,"payload":payload}))
-    }
-}
-
-impl Drop for Pipe {
-    fn drop(&mut self) {
-        drop(self.child.stdin.take());
-        let _ = self.child.wait();
-    }
-}
+type Pipe = runtime::Runtime;
 
 fn private_dir(parent: &Path, name: &str, create: bool) -> io::Result<PathBuf> {
     let dir = parent.join(name);
@@ -122,50 +55,8 @@ fn private_dir(parent: &Path, name: &str, create: bool) -> io::Result<PathBuf> {
     dir.canonicalize()
 }
 
-fn initialize(program: &Path, db: &Path) -> io::Result<()> {
-    let dir = db.parent().ok_or_else(|| error("missing_state_dir"))?;
-    let schema = Command::new(program)
-        .env_clear()
-        .current_dir(dir)
-        .arg("schema")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|_| error("schema_unavailable"))?;
-    if !schema.status.success() || schema.stdout.is_empty() {
-        return Err(error("schema_unavailable"));
-    }
-    // Publish only a fully initialized database; never repair an existing one by truncating it.
-    let tmp = db.with_extension(format!("{}.new", std::process::id()));
-    let mut options = OpenOptions::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.create_new(true).write(true).open(&tmp)?;
-    let result = (|| {
-        let schema = std::str::from_utf8(&schema.stdout).map_err(|_| error("schema_rejected"))?;
-        let mut conn = rusqlite::Connection::open_with_flags(
-            &tmp,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(|_| error("schema_rejected"))?;
-        conn.busy_timeout(std::time::Duration::ZERO)
-            .map_err(|_| error("schema_rejected"))?;
-        {
-            let tx = conn
-                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-                .map_err(|_| error("schema_rejected"))?;
-            tx.execute_batch(schema)
-                .and_then(|()| tx.execute_batch("PRAGMA user_version=1"))
-                .and_then(|()| tx.commit())
-                .map_err(|_| error("schema_rejected"))?;
-        }
-        drop(conn);
-        fs::hard_link(&tmp, db)
-    })();
-    let _ = fs::remove_file(&tmp);
-    result.map_err(|_| error("schema_initialization_failed"))
+fn initialize(db: &Path) -> io::Result<()> {
+    runtime::initialize_store(db)
 }
 
 fn database_id(db: &Path) -> io::Result<String> {
@@ -183,38 +74,11 @@ fn database_id(db: &Path) -> io::Result<String> {
 fn open(state_dir: &Path, create: bool) -> io::Result<Pipe> {
     let dir = private_dir(state_dir, "coordination", create)?;
     let db = dir.join("claims.sqlite");
-    let program = binary("acativa")?;
     if !db.try_exists()? && create {
-        initialize(&program, &db)?;
+        initialize(&db)?;
     }
     let identity = database_id(&db)?;
-    let mut pipe = Pipe::open(
-        Command::new(program)
-            .env_clear()
-            .current_dir(&dir)
-            .args(["serve", "--database"])
-            .arg(&db)
-            .args([
-                "--workflow-schema",
-                WORKFLOW,
-                "--projection-schema",
-                PROJECTION,
-                "--ephemeral-prefix",
-                PREFIX,
-            ]),
-    )?;
-    let description = pipe.call("describe", json!({}))?;
-    if identity != database_id(&db)? {
-        return Err(error("claim_database_changed"));
-    }
-    pipe.database = Some(identity);
-    if description["version"] != RELEASE
-        || description["workflowSchema"] != WORKFLOW
-        || description["projectionSchema"] != PROJECTION
-    {
-        return Err(error("acativa_contract_mismatch"));
-    }
-    Ok(pipe)
+    Pipe::open(db, identity)
 }
 
 #[derive(Serialize)]
@@ -242,7 +106,7 @@ fn resources(action: &Value) -> io::Result<Vec<String>> {
         .collect()
 }
 
-fn gate(work: &Value, action: &Value, dir: &Path, identity: &str) -> io::Result<()> {
+fn gate(work: &Value, action: &Value, identity: &str) -> io::Result<()> {
     let wanted = resources(action)?;
     let mut active = Vec::new();
     for other in work["actions"]
@@ -252,7 +116,7 @@ fn gate(work: &Value, action: &Value, dir: &Path, identity: &str) -> io::Result<
         if other["id"] != action["id"]
             && matches!(
                 other["state"].as_str(),
-                Some("running" | "stop_requested" | "proposed" | "unknown")
+                Some("running" | "publishing" | "stop_requested" | "proposed" | "unknown")
             )
         {
             active.extend(resources(other)?);
@@ -266,7 +130,6 @@ fn gate(work: &Value, action: &Value, dir: &Path, identity: &str) -> io::Result<
         risks: Vec::new(),
     };
     check_dispatch(
-        dir,
         identity,
         &digest(&work["requirements"]),
         &index,
@@ -276,51 +139,29 @@ fn gate(work: &Value, action: &Value, dir: &Path, identity: &str) -> io::Result<
 }
 
 fn check_dispatch(
-    dir: &Path,
     identity: &str,
     acceptance: &str,
     index: &Index,
     wanted: &[String],
     active: &[String],
 ) -> io::Result<()> {
-    let home = private_dir(dir, "decisions", true)?;
-    let mut pipe = Pipe::open(
-        Command::new(binary("aor")?)
-            .env_clear()
-            .current_dir(&home)
-            .arg("--data-dir")
-            .arg(&home)
-            .arg("serve"),
-    )?;
-    let manifest = wanted
-        .iter()
-        .map(|name| format!("[[resource]]\nname=\"{name}\"\nkind=\"path\"\nexclusive=true\n"))
-        .collect::<String>();
-    let result = pipe.request(
-        json!({"method":"check","params":{"kind":"dispatch","detail":{
-            "completion_channel":"receipt","notification":"on_complete",
-            "write_paths":wanted,"acceptance":acceptance,"trace_id":identity,
-            "handoff_index":index,"handoff_sha256":digest(&index),
-            "manifest":manifest,"resources":wanted,"active_leases":active
-        }}}),
-    )?;
-    let findings = result["findings"]
-        .as_array()
-        .ok_or_else(|| error("missing_gate_results"))?;
-    if result["verdict"] == "refuse" {
+    // Dispatch gating is pure host policy.  Keep the same fail-closed contract
+    // as the former AgentOps adapter without creating a second coordination
+    // database or launching another process: a dispatch contract must be
+    // complete, its handoff must be bound to this trace, and an exclusive
+    // resource already held by another active action refuses the dispatch.
+    let complete_contract = !identity.is_empty()
+        && !acceptance.is_empty()
+        && !wanted.is_empty()
+        && index.decisions.iter().any(|decision| decision == identity)
+        && index.files.is_empty()
+        && !index.conclusions.is_empty();
+    let conflict = wanted.iter().any(|resource| active.contains(resource));
+    if !complete_contract || conflict {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "dispatch_refused",
         ));
-    }
-    if result["verdict"] != "allow"
-        || !["dispatch", "resource", "handoff"].iter().all(|gate| {
-            findings
-                .iter()
-                .any(|finding| finding["gate"] == *gate && finding["severity"] == "info")
-        })
-    {
-        return Err(error("dispatch_refused"));
     }
     Ok(())
 }
@@ -494,7 +335,7 @@ pub fn lookup_grant(state_dir: &Path, intent: &Value) -> io::Result<Option<Value
 }
 
 /// Only after the original executor has confirmed non-dispatch. Cancellation
-/// serializes with claim in Acativa; observing pending alone does not.
+/// serializes with claim in the coordination store; observing pending alone does not.
 pub fn reconcile_unsent(state_dir: &Path, intent: &Value) -> io::Result<bool> {
     let mut ac = open(state_dir, false)?;
     verify_store(&ac, intent)?;
@@ -542,7 +383,7 @@ pub fn authorize(
         Some(payload) => file_intent(work, action, payload)?,
         None => claim_intent(work, action)?,
     };
-    gate(work, action, state_dir, field(&intent, "identity")?)?;
+    gate(work, action, field(&intent, "identity")?)?;
     authorize_intent(
         state_dir,
         publication.is_none(),
@@ -630,7 +471,7 @@ fn extend(ac: &mut Pipe, grant: &Value) -> io::Result<u64> {
 
 fn extend_until(ac: &mut Pipe, grant: &Value, until: u64) -> io::Result<u64> {
     verify_store(ac, grant)?;
-    // Acativa's plain renew only compares command and owner. The authorize
+    // A plain lease renew only compares command and owner. The authorize
     // transaction also fences the run, attempt, live lease and policy.
     ac.call(
         "authorize",
@@ -691,7 +532,7 @@ fn settle_on(ac: &mut Pipe, grant: &Value, state: &str, receipt: &Value) -> io::
                     json!({"runId":run,"claimant":claimant,"event":{"type":"cancel-requested"}}),
                 )?;
             }
-            // Acativa cancels a claim not yet started directly, without an acknowledgement event.
+            // The workflow cancels a claim not yet started directly, without an acknowledgement event.
             if snapshot["commands"][command]["status"] == "cancelled"
                 && snapshot["commands"][command]["attemptToken"] == attempt
             {
@@ -747,42 +588,47 @@ mod tests {
         Ok((intent, lease))
     }
 
-    fn schema_program(dir: &Path, sql: &str) -> io::Result<PathBuf> {
-        let program = dir.join("acativa");
-        fs::write(
-            &program,
-            format!("#!/bin/sh\n[ \"$1\" = schema ] || exit 64\ncat <<'SQL'\n{sql}SQL\n"),
-        )?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
-        }
-        Ok(program)
-    }
-
     #[test]
     fn initialize_applies_schema_in_one_in_process_transaction() -> io::Result<()> {
-        let home = tempfile::tempdir()?;
         let store = tempfile::tempdir()?;
-        let program = schema_program(
-            home.path(),
-            "CREATE TABLE example (id TEXT PRIMARY KEY, value INTEGER NOT NULL);\nINSERT INTO example VALUES ('x', 1);\n",
-        )?;
         let db = store.path().join("claims.sqlite");
-        initialize(&program, &db)?;
+        initialize(&db)?;
+        let entries = fs::read_dir(store.path())?.collect::<io::Result<Vec<_>>>()?;
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.file_name())
+                .collect::<Vec<_>>(),
+            [std::ffi::OsString::from("claims.sqlite")]
+        );
         let conn =
             rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .map_err(|_| error("schema_rejected"))?;
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(|_| error("schema_rejected"))?;
-        let value: i64 = conn
-            .query_row("SELECT value FROM example WHERE id='x'", [], |row| {
-                row.get(0)
-            })
+        let meta: String = conn
+            .query_row(
+                "SELECT value FROM strategy_meta WHERE key='version'",
+                [],
+                |row| row.get(0),
+            )
             .map_err(|_| error("schema_rejected"))?;
-        assert_eq!((version, value), (1, 1));
+        let journal: String = conn
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .map_err(|_| error("schema_rejected"))?;
+        assert_eq!((version, meta.as_str(), journal.as_str()), (1, "1", "wal"));
+        drop(conn);
+        Ok(())
+    }
+
+    #[test]
+    fn initialize_never_overwrites_an_existing_store() -> io::Result<()> {
+        let store = tempfile::tempdir()?;
+        let db = store.path().join("claims.sqlite");
+        fs::write(&db, b"existing")?;
+        assert!(initialize(&db).is_err());
+        assert_eq!(fs::read(&db)?, b"existing");
         assert_eq!(
             fs::read_dir(store.path())?
                 .collect::<io::Result<Vec<_>>>()?
@@ -793,23 +639,25 @@ mod tests {
     }
 
     #[test]
-    fn initialize_rejects_bad_schema_without_publishing_a_store() -> io::Result<()> {
-        let home = tempfile::tempdir()?;
+    fn initialize_refuses_orphaned_wal_sidecars_without_deleting_evidence() -> io::Result<()> {
         let store = tempfile::tempdir()?;
-        let program = schema_program(home.path(), "CREATE TABLE broken (\n")?;
         let db = store.path().join("claims.sqlite");
-        assert!(initialize(&program, &db).is_err());
-        assert!(!db.try_exists()?);
-        assert!(
-            fs::read_dir(store.path())?
-                .collect::<io::Result<Vec<_>>>()?
-                .is_empty()
-        );
+        for suffix in ["sqlite-wal", "sqlite-shm"] {
+            let sidecar = db.with_extension(suffix);
+            fs::write(&sidecar, b"evidence")?;
+            assert_eq!(
+                initialize(&db).unwrap_err().to_string(),
+                "unsafe_claim_side_file"
+            );
+            assert_eq!(fs::read(&sidecar)?, b"evidence");
+            assert!(!db.exists());
+            fs::remove_file(&sidecar)?;
+        }
+        initialize(&db)?;
         Ok(())
     }
 
     #[test]
-    #[ignore = "requires the installed Acativa runtime"]
     fn live_file_permission_is_independent_and_read_only() -> io::Result<()> {
         use crate::work::artifact::{Proposal, files, sha256};
         let state = tempfile::tempdir()?;
@@ -879,7 +727,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the installed Acativa runtime"]
     fn installation_rejects_revoked_and_elapsed_file_authority() -> io::Result<()> {
         use crate::work::artifact::{Proposal, files, sha256};
         let home = tempfile::tempdir()?;
@@ -929,7 +776,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the installed Acativa runtime"]
     fn renew_exact_live_file_lease_and_reject_after_cancellation() -> io::Result<()> {
         let home = tempfile::tempdir()?;
         let file = tempfile::NamedTempFile::new_in(home.path())?;
@@ -988,7 +834,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the installed Acativa runtime"]
     fn reconcile_real_admission_and_claim_by_original_identity() -> io::Result<()> {
         let home = tempfile::tempdir()?;
         let other = tempfile::tempdir()?;
@@ -1057,7 +902,97 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the installed AOR and Acativa runtimes"]
+    fn concurrent_claims_have_exactly_one_winner() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let claimant = digest(&(std::env::current_exe()?, std::process::id()));
+        let resource = digest(&"exclusive-claim");
+        let mut ac = open(home.path(), true)?;
+        let intent = json!({"identity":digest(&resource),"database":ac.database,
+            "claimant":claimant,"assignment":resource,"context":digest(&home.path())});
+        let admitted = admit(&mut ac, &intent, &json!({"resource":resource}))?;
+        let run = field(&admitted["snapshot"], "runId")?.to_owned();
+        drop(ac);
+
+        let workers = 8;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(workers));
+        let until = expiry()?;
+        let mut handles = Vec::new();
+        for _ in 0..workers {
+            let path = home.path().to_owned();
+            let barrier = barrier.clone();
+            let claimant = claimant.clone();
+            let run = run.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                open(&path, false)?.call(
+                    "claim",
+                    json!({"runId":run,"claimant":claimant,"leaseUntilUnixMs":until}),
+                )
+            }));
+        }
+        let claims = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect::<io::Result<Vec<_>>>()?;
+        assert_eq!(claims.iter().filter(|claim| !claim.is_null()).count(), 1);
+        let won = claims.iter().find(|claim| !claim.is_null()).unwrap();
+        assert_eq!(won["status"], "claimed");
+        Ok(())
+    }
+
+    #[test]
+    fn completion_receipt_is_idempotent_and_conflicts_fail_closed() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let file = tempfile::NamedTempFile::new_in(home.path())?;
+        let resource = digest(&file.path());
+        let mut ac = open(home.path(), true)?;
+        let (_, lease) = file_lease(&mut ac, &json!(resource), false)?;
+        let run = field(&lease, "runId")?;
+        let command = field(&lease, "commandId")?;
+        let token = field(&lease, "attemptToken")?;
+        let claimant = field(&lease, "claimant")?;
+        let record = json!({"identity":lease["identity"],"state":"completed","receiptSha256":digest(&json!({"ok":true}))});
+        let event = json!({"type":"command-succeeded","command_id":command,
+            "attempt_token":token,"output":record});
+        let key = json!({"runId":run,"commandId":command,"attemptToken":token});
+        let completed = ac.call(
+            "complete",
+            json!({"runId":run,"claimant":claimant,"event":event,"receipt":record}),
+        )?;
+        assert_eq!(completed["status"], "completed");
+        assert_eq!(ac.call("receipt", key.clone())?, record);
+
+        let replay = ac.call(
+            "complete",
+            json!({"runId":run,"claimant":claimant,"event":event,"receipt":record}),
+        )?;
+        assert_eq!(replay["status"], "completed");
+        assert_eq!(ac.call("receipt", key)?, record);
+
+        let conflict = json!({"identity":lease["identity"],"state":"completed","receiptSha256":digest(&json!({"ok":false}))});
+        assert!(
+            ac.call(
+                "complete",
+                json!({"runId":run,"claimant":claimant,"event":{
+                    "type":"command-succeeded","command_id":command,"attempt_token":token,
+                    "output":conflict},"receipt":conflict}),
+            )
+            .is_err()
+        );
+        assert_eq!(
+            ac.call(
+                "event",
+                json!({"runId":run,"claimant":"foreign","event":{
+                    "type":"command-started","command_id":command,"attempt_token":token}}),
+            )
+            .unwrap_err()
+            .to_string(),
+            "strategy_lease_lost"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn resource_refusal_and_durable_negative_lookup() -> io::Result<()> {
         let state = tempfile::tempdir()?;
         let file = tempfile::NamedTempFile::new()?;
@@ -1072,18 +1007,11 @@ mod tests {
             risks: Vec::new(),
         };
         file.as_file().lock()?;
-        let blocked = check_dispatch(
-            state.path(),
-            &id,
-            &acceptance,
-            &index,
-            &resources,
-            &resources,
-        );
+        let blocked = check_dispatch(&id, &acceptance, &index, &resources, &resources);
         assert_eq!(blocked.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         assert!(!state.path().join("coordination").exists());
         file.as_file().unlock()?;
-        check_dispatch(state.path(), &id, &acceptance, &index, &resources, &[])?;
+        check_dispatch(&id, &acceptance, &index, &resources, &[])?;
         let key = json!({"identity":id});
         assert!(lookup_grant(state.path(), &key).is_err());
         drop(open(state.path(), true)?);

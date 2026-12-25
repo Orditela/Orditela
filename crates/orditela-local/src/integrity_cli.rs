@@ -42,7 +42,7 @@ pub fn command(args: &[&str]) -> io::Result<()> {
                 root: root.into(),
                 base: None,
             })?;
-            json!({"aor":"allow","binding":checked.binding()})
+            json!({"dispatch":"allow","binding":checked.binding()})
         }
         ["write", state, root, base @ ..] if base.len() <= 1 => {
             let request = Write {
