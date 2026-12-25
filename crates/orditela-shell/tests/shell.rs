@@ -380,15 +380,41 @@ mod adp {
 
     #[cfg(unix)]
     fn unix_socket_transport_available() -> bool {
-        let dir = tempfile::Builder::new()
-            .prefix(".orditela-adp-probe-")
-            .tempdir_in(".")
-            .unwrap();
-        match UnixListener::bind(dir.path().join("probe.sock")) {
-            Ok(_) => true,
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => false,
-            Err(error) => panic!("unexpected ADP transport probe failure: {error}"),
+        fn probe(socket: &Path) -> bool {
+            match UnixListener::bind(socket) {
+                Ok(_) => true,
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => false,
+                Err(error) => panic!("unexpected ADP transport probe failure: {error}"),
+            }
         }
+
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("probe.sock");
+        if socket.as_os_str().as_encoded_bytes().len() < 96 {
+            return probe(&socket);
+        }
+
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        for _ in 0..100 {
+            let ordinal = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let scratch = PathBuf::from(format!(
+                ".orditela-adp-probe-{}-{ordinal}",
+                std::process::id()
+            ));
+            match std::fs::create_dir(&scratch) {
+                Ok(()) => {
+                    let socket = scratch.join("probe.sock");
+                    let available = probe(&socket);
+                    let _ = std::fs::remove_file(&socket);
+                    let _ = std::fs::remove_dir(&scratch);
+                    return available;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return false,
+                Err(error) => panic!("unexpected ADP transport probe failure: {error}"),
+            }
+        }
+        panic!("failed to allocate an ADP transport probe directory")
     }
 
     #[test]
