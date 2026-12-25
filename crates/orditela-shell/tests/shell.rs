@@ -306,7 +306,7 @@ mod adp {
     use std::fs::{File, OpenOptions};
     use std::io::{BufRead, BufReader, Read, Write};
     #[cfg(unix)]
-    use std::os::unix::net::UnixStream;
+    use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
 
     struct Client<S> {
@@ -378,8 +378,25 @@ mod adp {
         }
     }
 
+    #[cfg(unix)]
+    fn unix_socket_transport_available() -> bool {
+        let dir = tempfile::Builder::new()
+            .prefix(".orditela-adp-probe-")
+            .tempdir_in(".")
+            .unwrap();
+        match UnixListener::bind(dir.path().join("probe.sock")) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => false,
+            Err(error) => panic!("unexpected ADP transport probe failure: {error}"),
+        }
+    }
+
     #[test]
     fn adp_serves_tree_trace_steer_replay() {
+        #[cfg(unix)]
+        if !unix_socket_transport_available() {
+            return;
+        }
         #[cfg(unix)]
         let dir = tempfile::tempdir().unwrap();
         #[cfg(unix)]

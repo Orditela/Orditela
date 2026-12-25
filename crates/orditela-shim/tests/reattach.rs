@@ -6,6 +6,7 @@
 //! with exactly one external write.
 #![cfg(unix)]
 
+use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -174,13 +175,56 @@ fn memory_enforceable() -> bool {
     })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+fn memory_enforceable() -> bool {
+    use orditela_sandbox::{Adapter, Domain, Isolation, Linux, Refusal, ResourceLimits, place};
+
+    static ENFORCEABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENFORCEABLE.get_or_init(|| {
+        let spec = Isolation {
+            resources: ResourceLimits {
+                memory_soft_cap_bytes: Some(64 * 1024 * 1024),
+                memory_hard_cap_bytes: Some(96 * 1024 * 1024),
+                ..ResourceLimits::NONE
+            },
+            ..Isolation::default()
+        };
+        let domain = Domain::read_only();
+        let adapter = || Linux::at(Path::new(SHIM_BIN).with_file_name("orditela-zygote"));
+        let command = Command::new("/usr/bin/true");
+        match adapter().enforces(spec, &domain) {
+            Ok(()) => true,
+            Err(refusal @ (Refusal::Unavailable | Refusal::Dimension("memory_cap"))) => {
+                assert_eq!(
+                    place(&adapter(), spec, &domain, &command).unwrap_err(),
+                    refusal
+                );
+                false
+            }
+            Err(refusal) => panic!("unexpected memory confinement failure: {refusal}"),
+        }
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn memory_enforceable() -> bool {
     true
 }
 
+fn unix_socket_transport_available() -> bool {
+    let probe = ScratchDir::new();
+    match UnixListener::bind(endpoint(probe.path(), "transport-probe")) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => false,
+        Err(error) => panic!("unexpected shim transport probe failure: {error}"),
+    }
+}
+
 #[test]
 fn run_with_a_relative_dir_discovers_the_attachable_endpoint() {
+    if !unix_socket_transport_available() {
+        return;
+    }
     let temp = ScratchDir::new();
     let dir = temp.path().join("nested");
     let child = Command::new(SHIM_BIN)
@@ -202,6 +246,9 @@ fn run_with_a_relative_dir_discovers_the_attachable_endpoint() {
 #[cfg(unix)]
 #[test]
 fn host_exit_and_reattach_collects_the_complete_event_stream() {
+    if !unix_socket_transport_available() {
+        return;
+    }
     let temp = ScratchDir::new();
     let dir = temp.path().join("shim");
     // The first host spawns the daemon and exits — a real process exit.
@@ -284,7 +331,7 @@ fn host_exit_and_reattach_collects_the_complete_event_stream() {
 #[cfg(unix)]
 #[test]
 fn competing_exec_invocations_share_one_weighted_memory_scope() {
-    if !memory_enforceable() {
+    if !unix_socket_transport_available() || !memory_enforceable() {
         return;
     }
     use std::io::{BufRead, BufReader, Write};
@@ -298,6 +345,8 @@ fn competing_exec_invocations_share_one_weighted_memory_scope() {
                 "exec",
                 "--memory-priority-weight",
                 weight,
+                "--host-headroom",
+                "0",
                 "--memory-scope-dir",
                 scope.to_str().unwrap(),
                 "--",

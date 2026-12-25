@@ -9,7 +9,6 @@
 //! placement is admitted the helper is exercised by a real `--probe`
 //! run that reports exactly which primitives the running kernel
 //! enforces; a dimension the probe cannot prove refuses the start.
-#![cfg(target_os = "linux")]
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
