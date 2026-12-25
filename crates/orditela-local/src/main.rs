@@ -24,7 +24,7 @@ orditela: local, trusted-operator host
   orditela integrity list                         list registered local capabilities
   orditela integrity hash FILE                    SHA-256 of one file
   orditela integrity manifest ROOT                print the source manifest
-  orditela integrity check ROOT                   check resource availability with AOR
+  orditela integrity check ROOT                   check local resource availability
   orditela integrity write NEW_STATE ROOT [BASE]  publish SHA256SUMS; BASE is its prior SHA-256
   orditela integrity verify ROOT                  check SHA256SUMS against the entire tree
   orditela integrity lookup STATE                 inspect the original result, no resubmission

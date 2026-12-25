@@ -306,7 +306,7 @@ mod adp {
     use std::fs::{File, OpenOptions};
     use std::io::{BufRead, BufReader, Read, Write};
     #[cfg(unix)]
-    use std::os::unix::net::UnixStream;
+    use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
 
     struct Client<S> {
@@ -378,8 +378,51 @@ mod adp {
         }
     }
 
+    #[cfg(unix)]
+    fn unix_socket_transport_available() -> bool {
+        fn probe(socket: &Path) -> bool {
+            match UnixListener::bind(socket) {
+                Ok(_) => true,
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => false,
+                Err(error) => panic!("unexpected ADP transport probe failure: {error}"),
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("probe.sock");
+        if socket.as_os_str().as_encoded_bytes().len() < 96 {
+            return probe(&socket);
+        }
+
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        for _ in 0..100 {
+            let ordinal = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let scratch = PathBuf::from(format!(
+                ".orditela-adp-probe-{}-{ordinal}",
+                std::process::id()
+            ));
+            match std::fs::create_dir(&scratch) {
+                Ok(()) => {
+                    let socket = scratch.join("probe.sock");
+                    let available = probe(&socket);
+                    let _ = std::fs::remove_file(&socket);
+                    let _ = std::fs::remove_dir(&scratch);
+                    return available;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return false,
+                Err(error) => panic!("unexpected ADP transport probe failure: {error}"),
+            }
+        }
+        panic!("failed to allocate an ADP transport probe directory")
+    }
+
     #[test]
     fn adp_serves_tree_trace_steer_replay() {
+        #[cfg(unix)]
+        if !unix_socket_transport_available() {
+            return;
+        }
         #[cfg(unix)]
         let dir = tempfile::tempdir().unwrap();
         #[cfg(unix)]

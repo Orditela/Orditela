@@ -11,7 +11,6 @@
 //! run that confines copies of itself and reports which primitives the
 //! OS actually enforced; a dimension the probe cannot prove refuses
 //! the start.
-#![cfg(windows)]
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};

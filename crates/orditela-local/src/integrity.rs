@@ -147,15 +147,15 @@ pub fn register(registry: &mut Registry) -> io::Result<()> {
         })
     });
     let gate = Capability::new(|draft: Draft| resource::check_file(&draft.root, draft.proposal));
-    registry.register("check", "aor", draft.then(gate.clone()))?;
+    registry.register("check", "local-resource-check", draft.then(gate.clone()))?;
     registry.register(
         "write",
-        "aor+acativa+runtime",
+        "coordination+runtime",
         publish::compose(draft, gate, manifest, provider),
     )?;
     registry.register(
         "lookup",
-        "runtime+acativa",
+        "runtime+coordination",
         Capability::new(publish::lookup),
     )?;
     Ok(())

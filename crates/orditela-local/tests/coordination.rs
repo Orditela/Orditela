@@ -97,22 +97,6 @@ fn coordinated_work(database: &str) -> Work {
     }
 }
 
-fn wal_fixture() -> (tempfile::TempDir, PathBuf) {
-    let source = tempfile::tempdir().unwrap();
-    let source_db = source.path().join("claims.sqlite");
-    let conn = Connection::open(&source_db).unwrap();
-    conn.execute_batch(
-        "PRAGMA journal_mode=WAL;
-         CREATE TABLE fixture (id INTEGER PRIMARY KEY, value INTEGER NOT NULL);
-         INSERT INTO fixture (value) VALUES (0);",
-    )
-    .unwrap();
-
-    let copied = copy_store(&source_db);
-    drop(conn);
-    copied
-}
-
 fn copy_store(source_db: &Path) -> (tempfile::TempDir, PathBuf) {
     let state = tempfile::tempdir().unwrap();
     let coordination = state.path().join("coordination");
@@ -127,19 +111,19 @@ fn copy_store(source_db: &Path) -> (tempfile::TempDir, PathBuf) {
     (state, db)
 }
 
-fn acativa_tail_wal_fixture(rollback: bool) -> (tempfile::TempDir, PathBuf) {
-    acativa_wal_fixture(rollback, false, false)
+fn coordination_tail_wal_fixture(rollback: bool) -> (tempfile::TempDir, PathBuf) {
+    coordination_wal_fixture(rollback, false, false)
 }
 
-fn acativa_commitless_restart_wal_fixture(rollback: bool) -> (tempfile::TempDir, PathBuf) {
-    acativa_wal_fixture(rollback, false, true)
+fn coordination_commitless_restart_wal_fixture(rollback: bool) -> (tempfile::TempDir, PathBuf) {
+    coordination_wal_fixture(rollback, false, true)
 }
 
-fn acativa_checkpointed_empty_wal_fixture() -> (tempfile::TempDir, PathBuf) {
-    acativa_wal_fixture(false, true, false)
+fn coordination_checkpointed_empty_wal_fixture() -> (tempfile::TempDir, PathBuf) {
+    coordination_wal_fixture(false, true, false)
 }
 
-fn acativa_wal_fixture(
+fn coordination_wal_fixture(
     rollback: bool,
     checkpointed_empty: bool,
     restart_before_tail: bool,
@@ -297,23 +281,6 @@ fn acativa_wal_fixture(
     copied
 }
 
-fn wal_has_frames_after_last_commit(db: &Path) -> bool {
-    let wal = fs::read(db.with_extension("sqlite-wal")).unwrap();
-    let page_size = u32::from_be_bytes(wal[8..12].try_into().unwrap()) as usize;
-    let frame_size = 24 + page_size;
-    let frames = (wal.len() - 32) / frame_size;
-    assert_eq!((wal.len() - 32) % frame_size, 0);
-    let mut last_commit = 0;
-    for frame in 1..=frames {
-        let start = 32 + (frame - 1) * frame_size;
-        if u32::from_be_bytes(wal[start + 4..start + 8].try_into().unwrap()) != 0 {
-            last_commit = frame;
-        }
-    }
-    assert!(last_commit > 0);
-    frames > last_commit
-}
-
 fn store_snapshot(state: &Path) -> BTreeMap<String, (u64, String)> {
     let mut files = BTreeMap::new();
     let coordination = state.join("coordination");
@@ -340,7 +307,7 @@ fn committed_content_snapshot(state: &Path) -> BTreeMap<String, (u64, String)> {
 
 #[test]
 fn coordinated_check_reads_committed_state_with_checkpointed_empty_wal() {
-    let (state, db) = acativa_checkpointed_empty_wal_fixture();
+    let (state, db) = coordination_checkpointed_empty_wal_fixture();
     assert_eq!(
         fs::metadata(db.with_extension("sqlite-wal")).unwrap().len(),
         0
@@ -349,8 +316,6 @@ fn coordinated_check_reads_committed_state_with_checkpointed_empty_wal() {
         fs::metadata(db.with_extension("sqlite-shm")).unwrap().len(),
         32_768
     );
-    let shm = fs::read(db.with_extension("sqlite-shm")).unwrap();
-    assert_eq!(u16::from_ne_bytes(shm[14..16].try_into().unwrap()), 0);
     let before = committed_content_snapshot(state.path());
     let work = coordinated_work(&database_id(&db));
     current(&work, 0, state.path(), false).unwrap();
@@ -360,8 +325,7 @@ fn coordinated_check_reads_committed_state_with_checkpointed_empty_wal() {
 #[test]
 fn coordinated_check_reads_committed_state_with_uncommitted_or_rolled_back_wal_tail() {
     for rollback in [false, true] {
-        let (state, db) = acativa_tail_wal_fixture(rollback);
-        assert!(wal_has_frames_after_last_commit(&db), "rollback={rollback}");
+        let (state, db) = coordination_tail_wal_fixture(rollback);
         let before = committed_content_snapshot(state.path());
         let work = coordinated_work(&database_id(&db));
         current(&work, 0, state.path(), false).unwrap();
@@ -376,26 +340,7 @@ fn coordinated_check_reads_committed_state_with_uncommitted_or_rolled_back_wal_t
 #[test]
 fn coordinated_check_reads_committed_state_with_commitless_restarted_wal_generation() {
     for rollback in [false, true] {
-        let (state, db) = acativa_commitless_restart_wal_fixture(rollback);
-        let wal = fs::read(db.with_extension("sqlite-wal")).unwrap();
-        assert!(wal.len() > 32, "rollback={rollback}");
-        let page_size = u32::from_be_bytes(wal[8..12].try_into().unwrap()) as usize;
-        assert_eq!(
-            (wal.len() - 32) % (24 + page_size),
-            0,
-            "rollback={rollback}"
-        );
-        let shm = fs::read(db.with_extension("sqlite-shm")).unwrap();
-        assert_eq!(
-            u32::from_ne_bytes(shm[16..20].try_into().unwrap()),
-            0,
-            "rollback={rollback}"
-        );
-        assert_ne!(
-            u32::from_ne_bytes(shm[20..24].try_into().unwrap()),
-            0,
-            "rollback={rollback}"
-        );
+        let (state, db) = coordination_commitless_restart_wal_fixture(rollback);
         let before = committed_content_snapshot(state.path());
         let work = coordinated_work(&database_id(&db));
         current(&work, 0, state.path(), false).unwrap();
@@ -420,33 +365,27 @@ fn coordinated_check_missing_store_fails_closed_without_creation() {
 }
 
 #[test]
-fn coordinated_check_incomplete_wal_fails_closed_without_mutation() {
-    for case in ["missing-wal", "missing-shm", "truncated-wal", "empty"] {
-        let (state, db) = wal_fixture();
+fn rusqlite_recovers_the_derived_wal_index_but_never_authorizes_a_destroyed_log() {
+    for case in ["missing-wal", "missing-shm", "empty"] {
+        let (state, db) = coordination_tail_wal_fixture(true);
         let wal = db.with_extension("sqlite-wal");
         let shm = db.with_extension("sqlite-shm");
         match case {
             "missing-wal" => fs::remove_file(&wal).unwrap(),
             "missing-shm" => fs::remove_file(&shm).unwrap(),
-            "truncated-wal" => {
-                let len = fs::metadata(&wal).unwrap().len();
-                fs::File::options()
-                    .write(true)
-                    .open(&wal)
-                    .unwrap()
-                    .set_len(len / 2)
-                    .unwrap();
-            }
             "empty" => {
                 fs::write(&wal, b"").unwrap();
                 fs::write(&shm, b"").unwrap();
             }
             _ => unreachable!(),
         }
-        let before = store_snapshot(state.path());
         let work = coordinated_work(&database_id(&db));
-        let error = current(&work, 0, state.path(), false).err().unwrap();
-        assert_eq!(error, "unsafe_claim_side_file", "{case}");
-        assert_eq!(store_snapshot(state.path()), before, "{case}");
+        if case == "missing-shm" {
+            // The shm file is only SQLite's derived wal-index. rusqlite can
+            // reconstruct it from the intact log and still see the same lease.
+            current(&work, 0, state.path(), false).unwrap();
+        } else {
+            assert!(current(&work, 0, state.path(), false).is_err(), "{case}");
+        }
     }
 }

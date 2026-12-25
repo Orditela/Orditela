@@ -24,11 +24,10 @@ second="$tmp/build/debug/examples/seal_source"
 "$bin" integrity verify .
 ```
 
-`check` needs a trusted `aor-runtime` with the `--data-dir` option. `write` and `seal`
-also need Acativa 0.3.0; its private database is initialized and inspected
-in-process, with no sqlite3 CLI requirement.
-`lookup` of a successful write uses Acativa. Put verified `aor` and `acativa`
-executables on a trusted PATH. Binaries, credentials and dependency caches
+`check`, `write`, `seal` and `lookup` use Orditela's embedded coordination
+runtime. It keeps claims, leases and receipts in one private rusqlite SQLite
+WAL database inside the job state directory; no `aor`, `acativa` or `sqlite3`
+executable is required or launched. Binaries, credentials and dependency caches
 are not in the archive.
 
 ```sh
@@ -67,9 +66,9 @@ not a dynamic plugin ABI or a sandbox. Only register code you trust.
 |---|---|---|
 | `hash` | `Vec<u8> → String` | Lowercase SHA-256; no file access by the function |
 | `manifest` | `PathBuf → Manifest` | Reads a tree; returns canonical contents and count |
-| `check` | `Source → CheckedFile` | AOR resource decision and local directory lock, no claim |
-| `write` | `Write → Product` | Original Runtime dispatch, Acativa claim, conditional install and verified receipt |
-| `lookup` | `PathBuf → Value` | Checks original SDK and Acativa receipts by private state, not today's tree |
+| `check` | `Source → CheckedFile` | In-process resource decision and local directory lock, no claim |
+| `write` | `Write → Product` | Original Runtime dispatch, coordinated claim, conditional install and verified receipt |
+| `lookup` | `PathBuf → Value` | Checks original SDK and coordination receipts by private state, not today's tree |
 | `verify` | `PathBuf → Value` | Independently checks the current manifest, no publishing |
 
 Select `--sha256 sha2` (default) or `--sha256 ring` before the command, or call
@@ -91,10 +90,10 @@ they do not become public CLI commands automatically.
 ## Authority and recovery
 
 [The publishing adapter](../crates/orditela-local/src/integrity/publish.rs)
-uses one private LocalHost per job. It asks AOR to check a resource list
-derived from actual lock contention. The gate holds the lock through install.
-Acativa checks the original command and attempt; the SDK reserves the effect
-before the file operation. The source list is rechecked before dispatch.
+uses one private LocalHost per job. It checks resource conflicts in-process
+from actual lock contention. The gate holds the lock through install.
+The coordination store checks the original command and attempt; the SDK reserves
+the effect before the file operation. The source list is rechecked before dispatch.
 A lock conflict or wrong base stops the job without publishing. A nonzero
 exit is not in general proof of no write: installation, receipt settlement
 or a later `seal` verification can fail separately.

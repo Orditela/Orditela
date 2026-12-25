@@ -19,5 +19,5 @@ These labels describe connections, not live model runs. Keep permissions and rec
 
 | Capability | Entry and prerequisites | Connection |
 |---|---|---|
-| Acativa · claims and receipts | Provide local `acativa` 0.3.0 and a private SQLite store (`acativa serve --database PATH`). Retain the original store, command ID and attempt identity for lookup. | **Composable** · claim the original command and record its receipt. **Work** · coordinated claims and settlement. A claim alone does not prove completion. |
-| AOR · resource conflicts | Provide local `aor` 0.2.0. The `check` request to `aor serve` compares requested resources with active leases. Stop on refusal. | **Composable** · local resource check. **Work** · coordinated dispatch and separate file publication checks. A pass is not a claim. |
+| Coordination · claims and receipts | Embedded rusqlite SQLite WAL store in the private job state directory. Retain the original store, command ID and attempt identity for lookup. | **Composable** · claim the original command and record its receipt. **Work** · coordinated claims and settlement. A claim alone does not prove completion. |
+| Resource conflicts · local dispatch policy | In-process comparison of requested resources with active local work and file lock contention. Stop on refusal. | **Composable** · local resource check. **Work** · coordinated dispatch and separate file publication checks. A pass is not a claim. |

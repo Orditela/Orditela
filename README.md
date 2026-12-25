@@ -2,8 +2,8 @@
 
 Start with the [capability index](docs/capabilities.md) and the
 [local framework guide](docs/framework.md). `orditela integrity list` shows
-registered capabilities. The source integrity workflow uses AOR, Acativa
-and the existing Runtime without starting an Agent.
+registered capabilities. The source integrity workflow uses the in-process
+coordination runtime and the existing Runtime without starting an Agent.
 
 Orditela is an embeddable Agent OS kernel prototype. The first runnable slice
 is a reviewed document: two participants use the same host, but only one can
@@ -73,7 +73,7 @@ cannot restore revoked authority or permit publication under an expired lease.
 
 `context` reads the current workspace. Once a coordinated action has
 started, this requires a live, matching command and attempt in the original
-private Acativa store. A finished or settled action grants no new read.
+private coordination store. A finished or settled action grants no new read.
 `status` and `lookup` report stored facts instead. A trusted local operator
 can read the original pending proposal without reading the workspace:
 use `lookup` with `id`, current `epoch`, `phase: "start"` and
@@ -84,25 +84,28 @@ For coordinated work, pass `id`, `epoch`, `path`, `sha256` and
 `authorizePublication: true` to `review`, then explicitly confirm the
 same fields with `commit`. The digest is the proposed content's SHA-256.
 `review` opens the approval checkpoint; it does not write the file.
-`commit` requests a separate file-only permission through AOR and Acativa.
+`commit` requests a separate file-only permission through the coordinated
+lease store.
 Natural expiry of an otherwise intact turn lease need not repeat the Agent
 turn. This does not extend that lease. Cancellation, changed terms or base,
 an unconfirmed result, or missing proof cannot be overridden by consent.
 To withdraw just an unissued proposal, use `stop` with `id`, `epoch`,
 `path` and `sha256`. Without an ID, `stop` still stops the entire work.
 
-The read-only check is pinned to Acativa 0.3.0 and requires the original
-private store and lease metadata. It reads committed SQLite state including
-WAL, not an immutable snapshot. An incomplete WAL environment fails closed.
+The read-only check is pinned to the 0.3.0 coordination grant format and
+requires the original private store and lease metadata. It reads committed
+SQLite state including WAL, not an immutable snapshot. A missing or destroyed
+WAL fails closed; SQLite may rebuild only its derived wal-index.
 The final veto runs after file hashing and immediately before rename;
 SQLite and the filesystem do not share an atomic transaction. An unrelated
 writer or revocation racing that last boundary cannot be ruled out.
 
 `ack` and `start` are **not** offline checks. They require explicit
 per-call `allowHostEnvironment: true`, inherit the local environment and
-can incur model charges. Coordinated execution additionally requires AOR
-and Acativa. Assessment requires a trusted digest-pinned
-verifier registered at initialization. Only use an exclusive workspace:
+can incur model charges. Coordinated execution uses the embedded coordination
+runtime; no additional coordinator executables are required. Assessment
+requires a trusted digest-pinned verifier registered at initialization.
+Only use an exclusive workspace:
 publication checks the base and requires review and explicit commit, but
 it cannot prevent an unrelated process from modifying the workspace.
 
