@@ -7,6 +7,7 @@ mod hosts;
 
 #[test]
 fn malformed_sql_cell_is_not_a_new_task() {
+    let _serial = hosts::serialize_process_spawns();
     use orditela_sdk::runtime::Store;
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(dir.path()).unwrap();

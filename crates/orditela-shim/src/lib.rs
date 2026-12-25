@@ -59,12 +59,22 @@ impl Descriptor {
     /// is bound so a discoverable descriptor always resolves to a
     /// listening shim.
     pub fn register(dir: &Path, id: &str, pid: u32, socket: &Path) -> io::Result<Self> {
+        let recorded = if socket.is_relative() {
+            socket.strip_prefix(dir).unwrap_or(socket)
+        } else {
+            socket
+        };
+        let resolved = if recorded.is_relative() {
+            dir.join(recorded)
+        } else {
+            recorded.to_path_buf()
+        };
         let descriptor = Descriptor {
             id: id.to_owned(),
             pid,
-            socket: socket.to_path_buf(),
+            socket: resolved,
         };
-        let body = format!("pid {pid}\nsocket {}\n", socket.display());
+        let body = format!("pid {pid}\nsocket {}\n", recorded.display());
         fs::write(Self::file(dir, id), body)?;
         Ok(descriptor)
     }
@@ -170,6 +180,11 @@ pub fn discover(dir: &Path) -> Vec<Descriptor> {
             }
         }
         if let (Some(pid), Some(socket)) = (pid, socket) {
+            let socket = if socket.is_relative() {
+                dir.join(socket)
+            } else {
+                socket
+            };
             found.push(Descriptor {
                 id: path
                     .file_stem()

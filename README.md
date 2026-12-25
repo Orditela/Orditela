@@ -100,8 +100,8 @@ writer or revocation racing that last boundary cannot be ruled out.
 
 `ack` and `start` are **not** offline checks. They require explicit
 per-call `allowHostEnvironment: true`, inherit the local environment and
-can incur model charges. Coordinated execution additionally requires AOR,
-Acativa and SQLite tooling. Assessment requires a trusted digest-pinned
+can incur model charges. Coordinated execution additionally requires AOR
+and Acativa. Assessment requires a trusted digest-pinned
 verifier registered at initialization. Only use an exclusive workspace:
 publication checks the base and requires review and explicit commit, but
 it cannot prevent an unrelated process from modifying the workspace.

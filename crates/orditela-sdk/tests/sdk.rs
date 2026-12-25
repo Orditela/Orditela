@@ -263,14 +263,43 @@ fn go_sdk_end_to_end() {
     assert!(stdout.contains("SPAN 00-"), "stdout: {stdout}");
 }
 
+/// Resolve the real Dart VM when `dart` is a Flutter wrapper. The wrapper
+/// rewrites shared Flutter engine state on every invocation; the embedded
+/// SDK binary runs the same language toolchain without touching that global
+/// installation. Standalone Dart installations fall back to the PATH entry.
+fn dart_program() -> std::path::PathBuf {
+    let requested = std::env::var_os("DART").unwrap_or_else(|| "dart".into());
+    let requested_path = std::path::Path::new(&requested);
+    let on_path = if requested_path.components().count() == 1 {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|dir| dir.join(&requested))
+            .find(|candidate| candidate.is_file())
+    } else {
+        Some(requested_path.to_path_buf())
+    };
+    if let Some(resolved) = on_path.and_then(|path| path.canonicalize().ok())
+        && let Some(bin) = resolved.parent()
+    {
+        let executable = if cfg!(windows) { "dart.exe" } else { "dart" };
+        let embedded = bin.join("cache/dart-sdk/bin").join(executable);
+        if embedded.is_file() {
+            return embedded;
+        }
+    }
+    std::path::PathBuf::from(requested)
+}
+
 /// The Dart SDK e2e: the derivative application mounts its custom
 /// EffectHandler through `sdk/dart` and settles a perform end-to-end.
 #[test]
 fn dart_sdk_end_to_end() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/dart-echo");
-    let pub_get = Command::new("dart")
-        .args(["pub", "get", "--offline"])
+    let dart = dart_program();
+    let pub_cache = root.join(".pub-cache");
+    let pub_get = Command::new(&dart)
+        .args(["--suppress-analytics", "pub", "get", "--offline"])
         .current_dir(&root)
+        .env("PUB_CACHE", &pub_cache)
         .output()
         .unwrap();
     assert!(
@@ -278,9 +307,10 @@ fn dart_sdk_end_to_end() {
         "dart pub get failed: {}",
         String::from_utf8_lossy(&pub_get.stderr)
     );
-    let output = Command::new("dart")
-        .arg("run")
+    let output = Command::new(&dart)
+        .args(["--suppress-analytics", "run"])
         .current_dir(&root)
+        .env("PUB_CACHE", &pub_cache)
         .env("ORDITELA_BRIDGE", env!("CARGO_BIN_EXE_orditela-bridge"))
         .output()
         .unwrap();

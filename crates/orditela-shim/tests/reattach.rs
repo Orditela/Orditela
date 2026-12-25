@@ -7,14 +7,67 @@
 #![cfg(unix)]
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-use orditela_shim::{Attachment, Collector, Descriptor, EventKind, discover};
+use orditela_shim::{Attachment, Collector, Descriptor, EventKind, discover, endpoint};
 
 const SHIM_BIN: &str = env!("CARGO_BIN_EXE_orditela-shim");
 const EVENTS: u64 = 14;
 const DOMAIN: &str = "dom-reattach";
+
+struct ScratchDir {
+    path: std::path::PathBuf,
+}
+
+impl ScratchDir {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        for _ in 0..100 {
+            let ordinal = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let path = std::path::PathBuf::from(format!(
+                ".orditela-shim-test-{}-{ordinal}",
+                std::process::id()
+            ));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self { path },
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("failed to create a relative scratch directory: {error}"),
+            }
+        }
+        panic!("failed to allocate a relative scratch directory")
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+struct DaemonChild(Child);
+
+impl Drop for DaemonChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn wait_for_descriptor(dir: &Path) -> Descriptor {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(descriptor) = discover(dir).into_iter().next() {
+            return descriptor;
+        }
+        assert!(Instant::now() < deadline, "shim did not register");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
 
 /// Wait until a descriptor resolves to a live endpoint, or give up after
 /// the bounded spawn window.
@@ -46,6 +99,101 @@ fn outcome_writes(dir: &Path) -> usize {
         .unwrap_or(0)
 }
 
+#[cfg(target_os = "macos")]
+fn seatbelt_control_available() -> bool {
+    Command::new("/usr/bin/sandbox-exec")
+        .arg("-p")
+        .arg("(version 1)(deny default)(allow mach*)(allow sysctl*)(allow ipc*)(allow signal)(allow file-read*)(allow file-write*)(allow process*)(allow network*)")
+        .arg("/usr/bin/true")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(target_os = "macos")]
+fn memory_enforceable() -> bool {
+    use orditela_sandbox::{Adapter, Domain, Isolation, Refusal, ResourceLimits};
+
+    static ENFORCEABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENFORCEABLE.get_or_init(|| {
+        let spec = Isolation {
+            resources: ResourceLimits {
+                memory_soft_cap_bytes: Some(64 * 1024 * 1024),
+                memory_hard_cap_bytes: Some(96 * 1024 * 1024),
+                ..ResourceLimits::NONE
+            },
+            ..Isolation::default()
+        };
+        let domain = Domain::read_only();
+        let adapter = match orditela_sandbox::platform() {
+            Ok(adapter) => adapter,
+            Err(Refusal::Unavailable) => {
+                if seatbelt_control_available() {
+                    panic!(
+                        "platform memory confinement unavailable while the control profile applied"
+                    );
+                }
+                return false;
+            }
+            Err(refusal) => panic!("unexpected memory confinement failure: {refusal}"),
+        };
+        match adapter.enforces(spec, &domain) {
+            Ok(()) => true,
+            Err(Refusal::Unavailable) => {
+                if seatbelt_control_available() {
+                    panic!("exact Seatbelt profile refused while the control profile applied");
+                }
+                let command = Command::new("/usr/bin/true");
+                assert_eq!(
+                    orditela_sandbox::place(&adapter, spec, &domain, &command).unwrap_err(),
+                    Refusal::Unavailable
+                );
+                let scope = ScratchDir::new();
+                let output = Command::new(SHIM_BIN)
+                    .args([
+                        "exec",
+                        "--memory-scope-dir",
+                        scope.path().to_str().unwrap(),
+                        "--",
+                        "/usr/bin/true",
+                    ])
+                    .output()
+                    .unwrap();
+                assert_ne!(output.status.code(), Some(0));
+                assert!(
+                    String::from_utf8_lossy(&output.stderr)
+                        .contains("memory workload placement refused")
+                );
+                std::thread::sleep(Duration::from_millis(200));
+                false
+            }
+            Err(refusal) => panic!("unexpected memory confinement failure: {refusal}"),
+        }
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn memory_enforceable() -> bool {
+    true
+}
+
+#[test]
+fn run_with_a_relative_dir_discovers_the_attachable_endpoint() {
+    let temp = ScratchDir::new();
+    let dir = temp.path().join("nested");
+    let child = Command::new(SHIM_BIN)
+        .args(["run", "--dir", &dir.to_string_lossy(), "--events", "1"])
+        .spawn()
+        .unwrap();
+    let _child = DaemonChild(child);
+
+    let descriptor = wait_for_descriptor(&dir);
+    assert_eq!(descriptor.socket, endpoint(&dir, "shim"));
+    assert!(Attachment::attach(&descriptor, 0).is_ok());
+}
+
 /// The host process exits for real mid-workload (spawned `host-sim`
 /// returns after detaching the daemon). The daemon survives with its own
 /// process group; the restarted host scans, reattaches, and replays
@@ -54,7 +202,7 @@ fn outcome_writes(dir: &Path) -> usize {
 #[cfg(unix)]
 #[test]
 fn host_exit_and_reattach_collects_the_complete_event_stream() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = ScratchDir::new();
     let dir = temp.path().join("shim");
     // The first host spawns the daemon and exits — a real process exit.
     let status = Command::new(SHIM_BIN)
@@ -136,10 +284,13 @@ fn host_exit_and_reattach_collects_the_complete_event_stream() {
 #[cfg(unix)]
 #[test]
 fn competing_exec_invocations_share_one_weighted_memory_scope() {
+    if !memory_enforceable() {
+        return;
+    }
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
 
-    let directory = tempfile::tempdir().unwrap();
+    let directory = ScratchDir::new();
     let scope = directory.path().join("scope");
     let spawn_exec = |weight: &str| {
         Command::new(SHIM_BIN)
@@ -192,16 +343,21 @@ fn competing_exec_invocations_share_one_weighted_memory_scope() {
 #[cfg(target_os = "macos")]
 #[test]
 fn exec_returns_structured_resource_budget_exceeded_receipt() {
+    if !memory_enforceable() {
+        return;
+    }
     let shim = SHIM_BIN;
     let stress = std::path::Path::new(shim).with_file_name("orditela-memory-stress");
     assert!(stress.is_file(), "memory stress helper was not built");
-    let directory = tempfile::tempdir().unwrap();
+    let directory = ScratchDir::new();
     let receipt = directory.path().join("budget-receipt.json");
     let output = Command::new(shim)
         .args([
             "exec",
             "--memory-priority-weight",
             "7",
+            "--memory-scope-dir",
+            directory.path().join("scope").to_str().unwrap(),
             "--host-headroom",
             "0",
             "--memory-soft",
@@ -233,12 +389,17 @@ fn exec_returns_structured_resource_budget_exceeded_receipt() {
 #[cfg(target_os = "macos")]
 #[test]
 fn exec_exit_75_without_platform_budget_evidence_is_an_ordinary_exit() {
+    if !memory_enforceable() {
+        return;
+    }
     let shim = env!("CARGO_BIN_EXE_orditela-shim");
-    let directory = tempfile::tempdir().unwrap();
+    let directory = ScratchDir::new();
     let receipt = directory.path().join("budget-receipt.json");
     let output = Command::new(shim)
         .args([
             "exec",
+            "--memory-scope-dir",
+            directory.path().join("scope").to_str().unwrap(),
             "--memory-soft",
             "67108864",
             "--memory-hard",

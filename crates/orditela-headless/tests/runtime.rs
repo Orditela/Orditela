@@ -7,6 +7,7 @@ mod hosts;
 
 #[test]
 fn torn_tail_is_discarded_but_complete_out_of_order_record_is_corruption() {
+    let _serial = hosts::serialize_process_spawns();
     use orditela_sdk::runtime::Store;
     use std::io::Write;
     let dir = tempfile::tempdir().unwrap();

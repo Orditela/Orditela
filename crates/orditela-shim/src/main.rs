@@ -513,7 +513,7 @@ fn host_sim(dir: &Path, shim: &Path, domain: &str, count: u64) -> std::io::Resul
     let args = vec![
         "run".to_owned(),
         "--dir".to_owned(),
-        dir.to_string_lossy().into_owned(),
+        ".".to_owned(),
         "--domain".to_owned(),
         domain.to_owned(),
         "--events".to_owned(),

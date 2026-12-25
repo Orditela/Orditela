@@ -13,8 +13,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use orditela_sandbox::{
-    Adapter, Domain, Isolation, MemoryEnforcementOutcome, ResourceBudgetReason, ResourceEvent,
-    ResourceLimits, Seatbelt, place,
+    Adapter, Domain, Isolation, MemoryEnforcementOutcome, Refusal, ResourceBudgetReason,
+    ResourceEvent, ResourceLimits, Seatbelt, place,
 };
 
 const GUARD: &str = env!("CARGO_BIN_EXE_orditela-darwin-guard");
@@ -45,6 +45,38 @@ fn stress(args: &[&str]) -> Command {
     let mut command = Command::new(STRESS);
     command.args(args);
     command
+}
+
+fn seatbelt_control_available() -> bool {
+    Command::new("/usr/bin/sandbox-exec")
+        .arg("-p")
+        .arg("(version 1)(deny default)(allow mach*)(allow sysctl*)(allow ipc*)(allow signal)(allow file-read*)(allow file-write*)(allow process*)(allow network*)")
+        .arg("/usr/bin/true")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// True only when this host can apply the exact Seatbelt profile. Where the
+/// ambient sandbox already denies nested confinement, prove placement still
+/// refuses closed and omit only the impossible live-spawn assertions.
+fn enforceable(adapter: &Seatbelt, spec: Isolation, domain: &Domain) -> bool {
+    match adapter.enforces(spec, domain) {
+        Ok(()) => true,
+        Err(Refusal::Unavailable) => {
+            if seatbelt_control_available() {
+                panic!("exact Seatbelt profile refused while the control profile applied");
+            }
+            assert_eq!(
+                place(adapter, spec, domain, &stress(&["0", "0", "0"])).unwrap_err(),
+                Refusal::Unavailable
+            );
+            false
+        }
+        Err(refusal) => panic!("unexpected memory confinement failure: {refusal}"),
+    }
 }
 
 fn stress_tree(stdout: std::process::ChildStdout) -> Vec<u32> {
@@ -147,7 +179,9 @@ fn process_tree_is_measured_throttled_updated_and_evicted_without_orphans() {
     let domain = Domain::read_only();
     let spec = memory_spec(initial);
     let adapter = adapter();
-    adapter.enforces(spec, &domain).unwrap();
+    if !enforceable(&adapter, spec, &domain) {
+        return;
+    }
 
     // Parent 8 MiB + child 24 MiB + grandchild 48 MiB. Every byte is
     // non-compressible anonymous memory, so Darwin's physical footprint must
@@ -219,6 +253,9 @@ fn guard_sigkill_still_reaps_entire_process_tree_without_orphans() {
     let domain = Domain::read_only();
     let spec = memory_spec(resources);
     let adapter = adapter();
+    if !enforceable(&adapter, spec, &domain) {
+        return;
+    }
     let mut confined = place(
         &adapter,
         spec,
@@ -251,6 +288,9 @@ fn hard_cap_eviction_returns_structured_resource_budget_exceeded() {
     let domain = Domain::read_only();
     let spec = memory_spec(resources);
     let adapter = adapter();
+    if !enforceable(&adapter, spec, &domain) {
+        return;
+    }
     let confined = place(&adapter, spec, &domain, &stress(&["32", "0", "0"])).unwrap();
     let outcome = confined.wait_with_memory_output().unwrap();
     let MemoryEnforcementOutcome::ResourceBudgetExceeded { exceeded, output } = outcome else {
