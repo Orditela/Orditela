@@ -144,24 +144,24 @@ fn initialize(program: &Path, db: &Path) -> io::Result<()> {
     }
     options.create_new(true).write(true).open(&tmp)?;
     let result = (|| {
-        let mut sqlite = Command::new("/usr/bin/sqlite3")
-            .env_clear()
-            .current_dir(dir)
-            .args(["-batch", "-bail", "-init", "/dev/null"])
-            .arg(&tmp)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let mut input = sqlite.stdin.take().ok_or_else(|| error("missing_pipe"))?;
-        let sent = input
-            .write_all(b"BEGIN IMMEDIATE;\n")
-            .and_then(|_| input.write_all(&schema.stdout))
-            .and_then(|_| input.write_all(b"\nPRAGMA user_version=1;\nCOMMIT;\n"));
-        drop(input);
-        if !sqlite.wait()?.success() || sent.is_err() {
-            return Err(error("schema_rejected"));
+        let schema = std::str::from_utf8(&schema.stdout).map_err(|_| error("schema_rejected"))?;
+        let mut conn = rusqlite::Connection::open_with_flags(
+            &tmp,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(|_| error("schema_rejected"))?;
+        conn.busy_timeout(std::time::Duration::ZERO)
+            .map_err(|_| error("schema_rejected"))?;
+        {
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|_| error("schema_rejected"))?;
+            tx.execute_batch(schema)
+                .and_then(|()| tx.execute_batch("PRAGMA user_version=1"))
+                .and_then(|()| tx.commit())
+                .map_err(|_| error("schema_rejected"))?;
         }
+        drop(conn);
         fs::hard_link(&tmp, db)
     })();
     let _ = fs::remove_file(&tmp);
@@ -745,6 +745,67 @@ mod tests {
             lease["leaseUntilUnixMs"] = json!(extend_until(ac, &lease, until)?);
         }
         Ok((intent, lease))
+    }
+
+    fn schema_program(dir: &Path, sql: &str) -> io::Result<PathBuf> {
+        let program = dir.join("acativa");
+        fs::write(
+            &program,
+            format!("#!/bin/sh\n[ \"$1\" = schema ] || exit 64\ncat <<'SQL'\n{sql}SQL\n"),
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(program)
+    }
+
+    #[test]
+    fn initialize_applies_schema_in_one_in_process_transaction() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = tempfile::tempdir()?;
+        let program = schema_program(
+            home.path(),
+            "CREATE TABLE example (id TEXT PRIMARY KEY, value INTEGER NOT NULL);\nINSERT INTO example VALUES ('x', 1);\n",
+        )?;
+        let db = store.path().join("claims.sqlite");
+        initialize(&program, &db)?;
+        let conn =
+            rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|_| error("schema_rejected"))?;
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(|_| error("schema_rejected"))?;
+        let value: i64 = conn
+            .query_row("SELECT value FROM example WHERE id='x'", [], |row| {
+                row.get(0)
+            })
+            .map_err(|_| error("schema_rejected"))?;
+        assert_eq!((version, value), (1, 1));
+        assert_eq!(
+            fs::read_dir(store.path())?
+                .collect::<io::Result<Vec<_>>>()?
+                .len(),
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn initialize_rejects_bad_schema_without_publishing_a_store() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = tempfile::tempdir()?;
+        let program = schema_program(home.path(), "CREATE TABLE broken (\n")?;
+        let db = store.path().join("claims.sqlite");
+        assert!(initialize(&program, &db).is_err());
+        assert!(!db.try_exists()?);
+        assert!(
+            fs::read_dir(store.path())?
+                .collect::<io::Result<Vec<_>>>()?
+                .is_empty()
+        );
+        Ok(())
     }
 
     #[test]

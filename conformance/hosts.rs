@@ -9,8 +9,16 @@ use serde_json::{Value, json};
 
 use super::{BINARY, Host};
 
+pub(super) fn serialize_process_spawns() -> std::sync::MutexGuard<'static, ()> {
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 #[test]
 fn per_key_cas_is_exclusive_durable_and_binary_safe() {
+    let _serial = serialize_process_spawns();
     let dir = tempfile::tempdir().unwrap();
     let mut store = Host::open(dir.path()).unwrap();
     assert!(Host::open(dir.path()).is_err());
@@ -162,6 +170,7 @@ impl Resource {
 
 #[test]
 fn discovery_is_not_permission_and_a_regrant_does_not_revive_a_lease() {
+    let _serial = serialize_process_spawns();
     let dir = tempfile::tempdir().unwrap();
     let mut host = Runtime::open(dir.path());
     let version = "a".repeat(64);
@@ -202,6 +211,7 @@ fn discovery_is_not_permission_and_a_regrant_does_not_revive_a_lease() {
 
 #[test]
 fn switch_restart_missing_version_and_rollback_preserve_pins() {
+    let _serial = serialize_process_spawns();
     let dir = tempfile::tempdir().unwrap();
     let mut host = Runtime::open(dir.path());
     let first = "a".repeat(64);
@@ -236,6 +246,7 @@ fn switch_restart_missing_version_and_rollback_preserve_pins() {
 
 #[test]
 fn killed_after_external_commit_can_only_lookup_the_original_effect() {
+    let _serial = serialize_process_spawns();
     let dir = tempfile::tempdir().unwrap();
     let version = "a".repeat(64);
     let mut host = Runtime::open(dir.path());
@@ -283,6 +294,7 @@ fn killed_after_external_commit_can_only_lookup_the_original_effect() {
 
 #[test]
 fn policy_change_and_rollback_apply_to_new_work_only() {
+    let _serial = serialize_process_spawns();
     let dir = tempfile::tempdir().unwrap();
     let version = "a".repeat(64);
     let mut host = Runtime::open(dir.path());

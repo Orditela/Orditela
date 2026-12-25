@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::process::Command;
 
 #[cfg(target_os = "macos")]
-use orditela_sandbox::{Adapter, Domain, Isolation, Refusal, Standby, platform};
+use orditela_sandbox::{Adapter, Domain, Isolation, Refusal, Standby, place, platform};
 
 #[cfg(target_os = "macos")]
 const HELPER: &str = env!("CARGO_BIN_EXE_orditela-standby");
@@ -29,6 +29,40 @@ fn echo(marker: &str) -> Command {
     let mut command = Command::new("/bin/sh");
     command.args(["-c", &format!("echo \"$MARKER\"; echo {marker}")]);
     command
+}
+
+#[cfg(target_os = "macos")]
+fn seatbelt_control_available() -> bool {
+    Command::new("/usr/bin/sandbox-exec")
+        .arg("-p")
+        .arg("(version 1)(deny default)(allow mach*)(allow sysctl*)(allow ipc*)(allow signal)(allow file-read*)(allow file-write*)(allow process*)(allow network*)")
+        .arg("/usr/bin/true")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// True only when this host can apply the exact Seatbelt profile. Where an
+/// ambient sandbox already denies nested confinement, prove placement still
+/// refuses closed and omit only the impossible live-spawn assertions.
+#[cfg(target_os = "macos")]
+fn enforceable<A: Adapter>(adapter: &A, spec: Isolation, domain: &Domain) -> bool {
+    match adapter.enforces(spec, domain) {
+        Ok(()) => true,
+        Err(Refusal::Unavailable) => {
+            if seatbelt_control_available() {
+                panic!("exact Seatbelt profile refused while the control profile applied");
+            }
+            assert_eq!(
+                place(adapter, spec, domain, &echo("true")).unwrap_err(),
+                Refusal::Unavailable
+            );
+            false
+        }
+        Err(refusal) => panic!("unexpected confinement failure: {refusal}"),
+    }
 }
 
 /// A refusing adapter proves adjudication happens before the sterile
@@ -54,6 +88,9 @@ fn specialization_is_one_way_and_never_recycled_across_domains() {
     let beta_root = tempfile::tempdir().unwrap();
     let alpha = Domain::writable(alpha_root.path(), env(&[("MARKER", "alpha")])).unwrap();
     let beta = Domain::writable(beta_root.path(), env(&[("MARKER", "beta")])).unwrap();
+    if !enforceable(&adapter, spec, &alpha) {
+        return;
+    }
 
     let mut pool = Standby::spawn(2, &mut Command::new(HELPER)).unwrap();
     assert_eq!(pool.len(), 2);
@@ -123,6 +160,9 @@ fn refused_placement_leaves_the_pool_sterile() {
     assert_eq!(pool.len(), 1);
 
     let adapter = platform().unwrap();
+    if !enforceable(&adapter, spec, &domain) {
+        return;
+    }
     let mut worker = pool
         .specialize(&adapter, spec, &domain, &echo("after-refusal"))
         .unwrap();

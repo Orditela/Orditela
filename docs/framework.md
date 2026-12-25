@@ -25,7 +25,8 @@ second="$tmp/build/debug/examples/seal_source"
 ```
 
 `check` needs a trusted `aor-runtime` with the `--data-dir` option. `write` and `seal`
-also need Acativa 0.3.0 and `/usr/bin/sqlite3` for a fresh private database.
+also need Acativa 0.3.0; its private database is initialized and inspected
+in-process, with no sqlite3 CLI requirement.
 `lookup` of a successful write uses Acativa. Put verified `aor` and `acativa`
 executables on a trusted PATH. Binaries, credentials and dependency caches
 are not in the archive.

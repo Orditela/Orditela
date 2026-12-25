@@ -641,7 +641,7 @@ fn ensure_scope_daemon(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let args = vec![
         "memory-scope".to_owned(),
         "--dir".to_owned(),
-        dir.to_string_lossy().into_owned(),
+        ".".to_owned(),
     ];
     spawn_detached(&program, &args, dir)?;
     let mut last_error = None;

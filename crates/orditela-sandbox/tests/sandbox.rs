@@ -21,6 +21,40 @@ fn sh(script: &str) -> Command {
     command
 }
 
+#[cfg(target_os = "macos")]
+fn seatbelt_control_available() -> bool {
+    Command::new("/usr/bin/sandbox-exec")
+        .arg("-p")
+        .arg("(version 1)(deny default)(allow mach*)(allow sysctl*)(allow ipc*)(allow signal)(allow file-read*)(allow file-write*)(allow process*)(allow network*)")
+        .arg("/usr/bin/true")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// True only when this host can apply the exact Seatbelt profile. Where an
+/// ambient sandbox already denies nested confinement, prove placement still
+/// refuses closed and omit only the impossible live-spawn assertions.
+#[cfg(target_os = "macos")]
+fn enforceable(adapter: &Seatbelt, spec: Isolation, domain: &Domain) -> bool {
+    match adapter.enforces(spec, domain) {
+        Ok(()) => true,
+        Err(Refusal::Unavailable) => {
+            if seatbelt_control_available() {
+                panic!("exact Seatbelt profile refused while the control profile applied");
+            }
+            assert_eq!(
+                place(adapter, spec, domain, &sh("true")).unwrap_err(),
+                Refusal::Unavailable
+            );
+            false
+        }
+        Err(refusal) => panic!("unexpected confinement failure: {refusal}"),
+    }
+}
+
 /// A declared isolation that cannot be enforced refuses the start —
 /// missing primitive, rejected profile, an unenforceable dimension, an
 /// unusable domain — never a degraded spawn.
@@ -165,6 +199,9 @@ fn confined_roles_are_enforced_by_the_os() {
         no_children: false,
         ..Isolation::strict()
     };
+    if !enforceable(&adapter, spec, &writer) {
+        return;
+    }
 
     // The writer's confined child writes inside its domain and sees its
     // credential — and only its declared environment.
