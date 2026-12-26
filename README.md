@@ -166,6 +166,15 @@ the original plugin and receipt store available across restarts.
 For the stdio bridge, see the [TypeScript](sdk/typescript/orditela.ts),
 [Go](sdk/go/orditela.go) and [Dart](sdk/dart/lib/orditela.dart) clients.
 
+## Deterministic policy graphs
+
+The policy kernel can admit Apache-2.0 deterministic policy graphs instead of
+dynamic scripts. Admission is eBPF-like: nondeterministic inputs, recursive
+data flow, type errors and worst-case step or memory budget excesses fail
+before the graph becomes evaluable, with structured diagnostic codes.
+Evaluation consumes only a host-supplied immutable input snapshot and produces
+a platform-independent decision digest. See [the policy graph guide](docs/policy-graphs.md).
+
 ## Embedding and limits
 
 `orditela-core` has no external dependencies. An embedder supplies a `Journal`

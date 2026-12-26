@@ -1,5 +1,7 @@
 [workspace]
 members = [
+    "crates/orditela-policy-ir",
+    "crates/orditela-policy-eval",
     "crates/orditela-evolution",
     "crates/orditela-broker",
     "crates/orditela-core",
@@ -12,6 +14,8 @@ members = [
     "crates/orditela-shim",
 ]
 default-members = [
+    "crates/orditela-policy-ir",
+    "crates/orditela-policy-eval",
     "crates/orditela-evolution",
     "crates/orditela-broker",
     "crates/orditela-core",

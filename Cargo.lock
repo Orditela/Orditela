@@ -1040,6 +1040,10 @@ dependencies = [
 [[package]]
 name = "orditela-evolution"
 version = "0.1.0"
+dependencies = [
+ "orditela-policy-eval",
+ "orditela-policy-ir",
+]
 
 [[package]]
 name = "orditela-headless"
@@ -1062,6 +1066,24 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "orditela-policy-eval"
+version = "0.1.0"
+dependencies = [
+ "orditela-policy-ir",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "orditela-policy-ir"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

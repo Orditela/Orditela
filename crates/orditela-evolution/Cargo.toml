@@ -5,3 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+
+[dependencies]
+orditela-policy-eval = { path = "../orditela-policy-eval" }
+orditela-policy-ir = { path = "../orditela-policy-ir" }
