@@ -317,3 +317,47 @@ fn verifier_output_is_deterministic_for_same_invalid_graph() {
         verifier.verify(&graph).unwrap_err()
     );
 }
+
+#[test]
+fn admission_memory_bound_covers_scalar_cache_and_output_materialization() {
+    let mut graph = Graph {
+        version: IR_VERSION,
+        ..Graph::default()
+    };
+    graph.nodes.insert(
+        "x".into(),
+        Node::new(Op::Const {
+            value: Value::Int(1),
+        }),
+    );
+    graph.outputs.insert("out".into(), "x".into());
+
+    let probed = admit(&graph, Budget::new(16, u64::MAX, 16)).unwrap();
+    let required = probed.plan().required_memory();
+    let admitted = admit(&graph, Budget::new(16, required, 16)).unwrap();
+    let decision = admitted.evaluate(&Snapshot::new()).unwrap();
+    assert_eq!(decision.peak_memory_bytes(), required);
+
+    let error = admit(&graph, Budget::new(16, required - 1, 16)).unwrap_err();
+    assert_eq!(first_code(error), DiagnosticCode::MemoryBudgetExceeded);
+}
+
+#[test]
+fn memory_admission_does_not_saturate_worst_case_bound_into_budget() {
+    let mut graph = Graph {
+        version: IR_VERSION,
+        ..Graph::default()
+    };
+    for name in ["a", "b"] {
+        graph
+            .inputs
+            .insert(name.into(), InputSpec::new(Type::Any, u64::MAX));
+    }
+    graph
+        .nodes
+        .insert("x".into(), Node::new(Op::Const { value: Value::Null }));
+    graph.outputs.insert("out".into(), "x".into());
+
+    let error = admit(&graph, Budget::new(16, u64::MAX, 16)).unwrap_err();
+    assert_eq!(first_code(error), DiagnosticCode::MemoryBudgetExceeded);
+}

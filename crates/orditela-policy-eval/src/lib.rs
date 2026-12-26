@@ -231,17 +231,21 @@ fn saturating_add_many(values: impl IntoIterator<Item = u64>) -> u64 {
     values.into_iter().fold(0u64, u64::saturating_add)
 }
 
-fn input_allowance(spec: &InputSpec) -> u64 {
-    64u64.saturating_add(spec.max_bytes)
+fn input_allowance(spec: &InputSpec) -> u128 {
+    64u128.saturating_add(u128::from(spec.max_bytes))
 }
 
-fn type_output_bound(ty: &Type, data_bound: u64) -> u64 {
+fn type_logical_memory_bound(ty: &Type, data_bound: u128) -> u128 {
     match ty {
         Type::Null | Type::Bool | Type::Int => 16,
         Type::Text | Type::Any | Type::List(_) | Type::Record(_) => {
-            32u64.saturating_add(data_bound)
+            32u128.saturating_add(data_bound)
         }
     }
+}
+
+fn materialized_value_bound(ty: &Type, data_bound: u128) -> u128 {
+    16u128.saturating_add(type_logical_memory_bound(ty, data_bound))
 }
 
 fn value_matches_type(value: &Value, ty: &Type) -> bool {
@@ -698,31 +702,44 @@ impl Verifier {
             ]));
         }
 
-        let input_bound = saturating_add_many(graph.inputs.values().map(input_allowance));
-        let constant_bound =
-            saturating_add_many(graph.nodes.values().map(|node| node.op.embedded_memory()));
+        let input_bound = graph
+            .inputs
+            .values()
+            .map(input_allowance)
+            .fold(0u128, u128::saturating_add);
+        let constant_bound = graph.nodes.values().fold(0u128, |total, node| {
+            total.saturating_add(u128::from(node.op.embedded_memory()))
+        });
         let data_bound = input_bound.saturating_add(constant_bound);
         let structural_memory = graph_memory(graph);
-        let node_bound_total = saturating_add_many(
-            order
-                .iter()
-                .map(|id| type_output_bound(types.get(id).unwrap_or(&Type::Any), data_bound)),
-        );
+        let type_of = |id: &NodeId| types.get(id).unwrap_or(&Type::Any);
+        let cache_bound = order.iter().fold(0u128, |total, id| {
+            total.saturating_add(materialized_value_bound(type_of(id), data_bound))
+        });
         // Each output clones one cached node value into the decision summary.
-        // Doubling the node-result bound covers both the evaluation cache and
-        // output materialization without depending on allocator behavior.
-        let required_memory = structural_memory
+        // Account for cache entries and output copies separately: every copy
+        // carries the fixed materialization cost in addition to its payload.
+        let output_bound = graph.outputs.values().fold(0u128, |total, target| {
+            total.saturating_add(materialized_value_bound(type_of(target), data_bound))
+        });
+        let required_memory_wide = u128::from(structural_memory)
             .saturating_add(input_bound)
-            .saturating_add(node_bound_total.saturating_mul(2));
-        if required_memory > self.budget.max_memory_bytes {
+            .saturating_add(cache_bound)
+            .saturating_add(output_bound);
+        if required_memory_wide > u128::from(self.budget.max_memory_bytes) {
             return Err(AdmissionError::new(vec![
                 Diagnostic::new(
                     DiagnosticCode::MemoryBudgetExceeded,
                     "static worst-case logical memory exceeds the admission budget",
                 )
-                .bounds(self.budget.max_memory_bytes, required_memory),
+                .bounds(
+                    self.budget.max_memory_bytes,
+                    u64::try_from(required_memory_wide).unwrap_or(u64::MAX),
+                ),
             ]));
         }
+        let required_memory = u64::try_from(required_memory_wide)
+            .expect("an admitted memory bound fits in the memory budget type");
 
         Ok(AdmittedGraph {
             fingerprint: sha256_hex(&graph.canonical_bytes()),
@@ -754,7 +771,7 @@ fn graph_memory(graph: &Graph) -> u64 {
         total
             .saturating_add(48)
             .saturating_add(name.len() as u64)
-            .saturating_add(input_allowance(spec).min(128))
+            .saturating_add(input_allowance(spec).min(128) as u64)
     });
     let nodes = graph.nodes.iter().fold(0u64, |total, (id, node)| {
         total
